@@ -452,7 +452,7 @@ pub fn all(y: &[f32], mag: &[f32], frames: usize, perc: &[f32], sr: f64) -> Vec<
 // ---- whole-track character (the core stage's band, sound-character and timing scores) ----
 
 /// The frequency bands the core stage scores, in Hz; the top one stops at Nyquist.
-pub const BANDS: [(&str, f64, f64); 5] = [
+pub(crate) const BANDS: [(&str, f64, f64); 5] = [
     ("band_sub", 20.0, 60.0),
     ("band_bass", 60.0, 250.0),
     ("band_lowmid", 250.0, 1000.0),
@@ -499,21 +499,21 @@ pub(crate) fn bin_weight(k: usize, df: f64, lo: f64, hi: f64) -> f64 {
 
 /// The raw measures behind the scores, before mapping to 0..1.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct CharacterRaw {
+pub(crate) struct CharacterRaw {
     /// Each band's share of the power from 20 Hz to Nyquist, in dB.
-    pub band_db: [f64; 5],
+    pub(crate) band_db: [f64; 5],
     /// Power-weighted mean share of a frame's power in its tonal peaks.
-    pub tonal_share: f64,
+    pub(crate) tonal_share: f64,
     /// Power-weighted mean spectral flatness, in dB.
-    pub flatness_db: f64,
+    pub(crate) flatness_db: f64,
     /// Power-weighted share of neighbouring tonal frames whose strongest peak holds.
-    pub pitch_hold: f64,
+    pub(crate) pitch_hold: f64,
     /// Power-weighted mean cosine distance between neighbouring log-mel frames.
-    pub mel_change: f64,
+    pub(crate) mel_change: f64,
     /// Median 10%-90% loudness rise time around the onsets, in hops (None with no onsets).
-    pub rise_hops: Option<f64>,
+    pub(crate) rise_hops: Option<f64>,
     /// Power-weighted mean time over the duration.
-    pub time_centre: f64,
+    pub(crate) time_centre: f64,
 }
 
 /// One pass over the magnitude spectrogram (frames x bins): band powers, tonal share, flatness and pitch hold.
@@ -678,7 +678,7 @@ fn onset_rise(rms: &[f32], onsets: &[usize]) -> Option<f64> {
 
 /// The raw measures for a track: its magnitude spectrogram (frames x bins), log mel, RMS per frame, onset
 /// frames and length in samples.
-pub fn character_raw(
+pub(crate) fn character_raw(
     mag: &[f32],
     frames: usize,
     sr: f64,
@@ -708,7 +708,7 @@ pub fn character_raw(
 }
 
 /// The twelve scores, each 0..1, by name.
-pub fn character_scores(raw: &CharacterRaw) -> Vec<(&'static str, f64)> {
+pub(crate) fn character_scores(raw: &CharacterRaw) -> Vec<(&'static str, f64)> {
     let unit = |x: f64| if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
     let mut out: Vec<(&'static str, f64)> =
         BANDS.iter().zip(raw.band_db).map(|((name, _, _), db)| (*name, unit(1.0 - db / BAND_FLOOR_DB))).collect();
