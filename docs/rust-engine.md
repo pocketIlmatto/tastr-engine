@@ -40,7 +40,8 @@ engine-rs/
   src/resample.rs    our own rational-ratio Kaiser-sinc resampler, shaped like soxr HQ
   src/spectral.rs    STFT, inverse STFT and HPSS, step by step as librosa 1.0 does them
   src/features.rs    mel filter banks, power_to_db, MFCC, RMS, onset strength, spectral centroid, the kick- and
-                     air-band flux, log mel, and the drum lanes' band envelopes (Butterworth + sosfiltfilt)
+                     air-band flux, log mel, the drum lanes' band envelopes (Butterworth + sosfiltfilt), and
+                     the whole-track band and sound-character scores
   src/cqt.rs         librosa's CQT (wavelet filters, one octave at a time), tuning estimate and CQT chroma; the
                      bass CQT
   src/rhythm.rs      the onset tempogram, librosa's tempo estimate, its dynamic-programming beat tracker and
