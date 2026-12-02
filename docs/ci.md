@@ -28,6 +28,18 @@ anyway after 30 minutes, and says so on the pull request). `codex-lgtm.yml` adds
 review finds nothing. Codex skips pull requests that change `.github/workflows/`; comment `@codex review` on
 those.
 
+## Code scanning
+
+`codeql.yml` runs CodeQL on every pull request to `main`, on every push to `main` and once a week (Mondays), for
+the Rust code and for the GitHub Actions workflows, with no build step (`build-mode: none`). Results show under
+**Security > Code scanning**. It is advisory: the `analyze` jobs are not a required check, so a finding never
+blocks a merge. Once the alerts have settled, the owner can add them to the ruleset.
+
+The workflow has read access to the contents and write access to security events only, and its actions are pinned
+by commit. The repository's **Code security** settings need **Code scanning** set up through this workflow (not
+"Default setup", which would run a second scan) and, for the same page, **Secret protection** with **Push
+protection** on.
+
 ## Auto-merge
 
 `automerge.yml` turns on auto-merge (squash) for the owner's and Claude's pull requests, so each merges once
