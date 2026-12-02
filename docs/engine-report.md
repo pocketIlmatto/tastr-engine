@@ -278,18 +278,31 @@ Core 0.9.0 adds eleven descriptive scores to the card's features, each 0 to 1: f
 [audio-terms.md](audio-terms.md#5-frequency-scales-that-match-hearing). They reuse the core stage's signals, so a
 card takes about 1% longer.
 
-- **Checked on:** synthetic signals in the unit tests (sine, chord, white noise, click train, swells, glide,
-  vibrato, fade-in, fast-changing chords), which land where the definitions say: white noise has noise 0.96 and
-  tonality 0, a sine the reverse; clicks have attack 1, swells and fades 0; a held note has pitch stability 1,
-  vibrato 0.18 and a glide 0.07; a linear fade-in has temporal centroid 0.75. On a small set of short
-  produced test songs the scores sat in the middle of the range rather than at either end (bass bands high,
-  noise low, the rest between about 0.2 and 0.6), but those songs were made the same way and spread little.
-- **No listener labels yet.** The constants (the -40 dB band floor, the 20 dB peak test, the 60 dB flatness
-  span, 0.08 for complexity, 1 and 12 hops for attack, 10 cents for pitch) were picked from the synthetic signals
-  and that small set, not fitted.
+- **Checked on:** synthetic signals in the unit tests (sine, chord, white noise, click train, kicks under a
+  held chord, swells, glide, vibrato, fade-in, fast-changing chords), which land where the definitions say:
+  white noise has noise 0.92 and tonality 0, a sine the reverse; clicks have attack 1, kicks under a chord 0.77,
+  swells and fades 0; a held note has pitch stability 1, vibrato 0.18 and a glide 0.07; a linear fade-in has
+  temporal centroid 0.75.
+- **Rescaled after a first look at real music** (about 60 tracks, mostly dance music, some sung folk songs).
+  The first scales piled up:
+  - the bands were the band's share of the power in dB over 40 dB, so every band that carries much of the
+    power sat near 1 (the middle half of tracks within about 0.1). They now compare the band's power with the
+    rest of the spectrum against a fixed reference level per band, with 15 dB either side spanning 0 to 1. The
+    references sit a few dB under this set's medians in the sub and bass bands and the top octaves and a little
+    over in the mids, to suit mixed genres rather than dance music.
+  - complexity was divided by 0.08, but real music sits at 0.001-0.009, so it all read under 0.11. It is now
+    divided by 0.0068, putting this set's median near 0.3 and its 95th percentile near 0.9.
+  - noise put most music around 0.6-0.8. Squaring the same 60 dB scale moves the median to about 0.45 and
+    keeps white noise near 1 and a sine near 0.
+  - attack read 0 on several loud dance tracks with plain kick drums, because the whole mix rose by under 2 dB
+    at each onset. It now measures the rise on the percussive part and averages per-onset scores instead of
+    taking the median rise time.
+- **No listener labels yet.** The constants (band references, the 20 dB peak test, the 60 dB flatness span,
+  0.0068 for complexity, 1 and 12 hops for attack, 10 cents for pitch) are chosen, not fitted.
 
-**Still open:** check the spread on a real catalogue (GTZAN or MTG-Jamendo) and refit the constants if the
-scores pile up at one end. Pitch stability follows the strongest peak, so in a full mix it also drops when the
+**Still open:** re-measure the spread on the same tracks and on a mixed-genre catalogue (GTZAN or
+MTG-Jamendo). A guitar strum is as sharp in the percussive part as a drum hit, so attack may read high on
+strummed acoustic music. Pitch stability follows the strongest peak, so in a full mix it also drops when the
 loudest instrument changes, not only when a note bends.
 
 ## Catalog lookups

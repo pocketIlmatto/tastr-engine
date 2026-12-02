@@ -459,8 +459,12 @@ pub(crate) const BANDS: [(&str, f64, f64); 5] = [
     ("band_mid", 1000.0, 4000.0),
     ("band_high", 4000.0, 20000.0),
 ];
-/// A band's share of the power at or below this many dB scores 0; all of it scores 1.
-const BAND_FLOOR_DB: f64 = -40.0;
+/// Each band is scored by its power against the rest of the spectrum (20 Hz to Nyquist), in dB, compared with
+/// the band's reference level here: the reference scores 0.5 and `BAND_SPAN_DB` either side spans 0 to 1. The
+/// references are fixed levels for typical mixed-genre music, not fitted constants: a little under what dance
+/// music puts in the sub and bass bands and the top octaves, a little over in the mids.
+const BAND_REF_DB: [f64; 5] = [-6.0, -4.0, -8.0, -10.0, -16.0];
+const BAND_SPAN_DB: f64 = 15.0;
 /// A spectral peak is tonal when it stands 20 dB (this, as a natural log of the power ratio) above the geometric
 /// mean power of the bins around it.
 const PEAK_LOG_RATIO: f64 = 2.0 * core::f64::consts::LN_10;
@@ -471,23 +475,30 @@ const PEAK_LOBE: usize = 2;
 /// under the frame's mean power from 20 Hz to Nyquist.
 const FLAT_RANGE: (f64, f64) = (20.0, 10000.0);
 const FLAT_FLOOR: f64 = 1e-6;
-/// Flatness (dB) mapped linearly: this many dB or less scores 0, 0 dB scores 1.
+/// Flatness (dB) over this span, squared: this many dB or less scores 0, 0 dB scores 1. Squaring keeps the ends
+/// (white noise near 1, a sine near 0) and pulls typical music, at -35 to -12 dB, down to about 0.2-0.6.
 const FLAT_SPAN_DB: f64 = 60.0;
 /// The strongest peak for pitch stability is looked for in this range (Hz), in frames whose tonal share is at
 /// least `TONAL_FRAME`; it holds when it moves at most `PITCH_TOL` cents (octaves folded) from one frame to the next.
 const PITCH_RANGE: (f64, f64) = (80.0, 5000.0);
 const TONAL_FRAME: f64 = 0.5;
 const PITCH_TOL: f64 = 10.0;
-/// Mean cosine distance between neighbouring log-mel frames at which complexity reaches 1.
-const COMPLEXITY_FULL: f64 = 0.08;
-/// Attack: the median over onsets of the loudness's 10%-90% rise time, in hops, mapped on a log scale from
-/// `ATTACK_FAST` hops (1) to `ATTACK_SLOW` (0). The rise is looked for up to `ATTACK_REACH` hops either side of
-/// each onset; an onset whose loudness rises by less than `ATTACK_MIN_RISE` (amplitude ratio, 2 dB) counts as
-/// `ATTACK_SLOW`.
+/// Mean cosine distance between neighbouring log-mel frames at which complexity reaches 1 (music mostly sits
+/// between 0.001 and 0.009).
+const COMPLEXITY_FULL: f64 = 0.0068;
+/// Frames at each end that hold the zero padding of the centred STFT; changes between them are left out.
+const EDGE_FRAMES: usize = 2;
+/// Attack: per onset, the 10%-90% rise time of the percussive part's loudness, in hops, mapped on a log scale
+/// from `ATTACK_FAST` hops (1) to `ATTACK_SLOW` (0), then the mean over onsets. The rise is looked for up to
+/// `ATTACK_REACH` hops either side of each onset; an onset whose percussive loudness rises by less than
+/// `ATTACK_MIN_RISE` (amplitude ratio, 2 dB) scores 0.
 const ATTACK_FAST: f64 = 1.0;
 const ATTACK_SLOW: f64 = 12.0;
 const ATTACK_REACH: usize = 16;
 const ATTACK_MIN_RISE: f64 = 1.259;
+/// An onset whose percussive peak is more than 30 dB under the whole mix (this amplitude ratio) also scores 0:
+/// there is next to no percussive sound there.
+const ATTACK_MIN_LEVEL: f64 = 0.0316;
 
 /// Fraction of FFT bin `k` (centred on k * df, half a bin wide either side) that lies within lo..hi Hz. At 22,050
 /// Hz and n_fft 2048 a bin is 10.8 Hz, so the 20-60 Hz band holds under four bins; partial bins count by this
@@ -500,8 +511,8 @@ pub(crate) fn bin_weight(k: usize, df: f64, lo: f64, hi: f64) -> f64 {
 /// The raw measures behind the scores, before mapping to 0..1.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CharacterRaw {
-    /// Each band's share of the power from 20 Hz to Nyquist, in dB.
-    pub(crate) band_db: [f64; 5],
+    /// Each band's share of the power from 20 Hz to Nyquist.
+    pub(crate) band_share: [f64; 5],
     /// Power-weighted mean share of a frame's power in its tonal peaks.
     pub(crate) tonal_share: f64,
     /// Power-weighted mean spectral flatness, in dB.
@@ -510,8 +521,8 @@ pub(crate) struct CharacterRaw {
     pub(crate) pitch_hold: f64,
     /// Power-weighted mean cosine distance between neighbouring log-mel frames.
     pub(crate) mel_change: f64,
-    /// Median 10%-90% loudness rise time around the onsets, in hops (None with no onsets).
-    pub(crate) rise_hops: Option<f64>,
+    /// Mean over the onsets of each one's sharpness, 0..1, from its percussive rise time (None with no onsets).
+    pub(crate) sharpness: Option<f64>,
     /// Power-weighted mean time over the duration.
     pub(crate) time_centre: f64,
 }
@@ -606,8 +617,7 @@ fn spectral_raw(mag: &[f32], frames: usize, bins: usize, sr: f64, raw: &mut Char
         prev_pitch = pitch;
     }
     let all: f64 = band.iter().sum();
-    raw.band_db =
-        band.map(|b| if all > 0.0 { 10.0 * libm::log10(b.max(all * 1e-30) / all) } else { f64::NEG_INFINITY });
+    raw.band_share = band.map(|b| if all > 0.0 { b / all } else { 0.0 });
     raw.tonal_share = if tonal_den > 0.0 { tonal_num / tonal_den } else { 0.0 };
     raw.flatness_db = if flat_den > 0.0 { flat_num / flat_den } else { f64::NEG_INFINITY };
     raw.pitch_hold = if hold_den > 0.0 { hold_num / hold_den } else { 0.0 };
@@ -618,7 +628,7 @@ fn spectral_raw(mag: &[f32], frames: usize, bins: usize, sr: f64, raw: &mut Char
 fn mel_change(log_mel: &Matrix, power: &[f64]) -> f64 {
     let (rows, cols) = (log_mel.rows, log_mel.cols.min(power.len()));
     let (mut num, mut den) = (0.0f64, 0.0f64);
-    for t in 1..cols {
+    for t in EDGE_FRAMES + 1..cols.saturating_sub(EDGE_FRAMES) {
         let (mut dot, mut na, mut nb) = (0.0f64, 0.0f64, 0.0f64);
         for r in 0..rows {
             let (a, b) = (log_mel.data[r * log_mel.cols + t - 1] as f64, log_mel.data[r * log_mel.cols + t] as f64);
@@ -639,16 +649,21 @@ fn mel_change(log_mel: &Matrix, power: &[f64]) -> f64 {
     }
 }
 
-/// Median over the onsets (frames) of the 10%-90% rise time of the loudness (`rms`, per frame), in hops: from
-/// the quietest frame before the onset's peak to that peak, the last upward crossing of each level, interpolated
-/// between frames (`ATTACK_SLOW` for an onset that barely rises). None with no onsets.
-fn onset_rise(rms: &[f32], onsets: &[usize]) -> Option<f64> {
-    let n = rms.len();
+/// Mean over the onsets (frames) of each one's sharpness: the 10%-90% rise time of the loudness (`rms`, per
+/// frame) from the quietest frame before the onset's peak to that peak (the last upward crossing of each level,
+/// interpolated between frames), in hops, on the `ATTACK_FAST`..`ATTACK_SLOW` log scale; 0 for an onset that
+/// barely rises or is barely there next to the whole mix (`mix`, its RMS per frame). None with no onsets away from the padded frames at each end.
+fn onset_sharpness(rms: &[f32], mix: &[f32], onsets: &[usize]) -> Option<f64> {
+    let n = rms.len().min(mix.len());
     let r = |t: usize| rms[t] as f64;
-    let mut times = Vec::new();
+    let mut scores = Vec::new();
     for &o in onsets.iter().filter(|&&o| o < n) {
-        let (a, b) = (o.saturating_sub(ATTACK_REACH), (o + ATTACK_REACH).min(n - 1));
-        let start = o.saturating_sub(2);
+        // The frames holding the STFT's zero padding are left out: an abrupt start isn't an attack.
+        if o < EDGE_FRAMES || o + EDGE_FRAMES >= n {
+            continue;
+        }
+        let (a, b) = (o.saturating_sub(ATTACK_REACH).max(EDGE_FRAMES), (o + ATTACK_REACH).min(n - 1 - EDGE_FRAMES));
+        let start = o.saturating_sub(2).max(a);
         let mut tp = start;
         for t in start..=b {
             if r(t) > r(tp) {
@@ -657,8 +672,8 @@ fn onset_rise(rms: &[f32], onsets: &[usize]) -> Option<f64> {
         }
         let lo = (a..=tp).map(r).fold(f64::INFINITY, f64::min);
         let peak = r(tp);
-        if !(peak > 0.0 && peak >= ATTACK_MIN_RISE * lo) {
-            times.push(ATTACK_SLOW);
+        if !(peak > 0.0 && peak >= ATTACK_MIN_RISE * lo && peak >= ATTACK_MIN_LEVEL * mix[tp] as f64) {
+            scores.push(0.0);
             continue;
         }
         // The last frame before the peak still under `level`, and where the rise after it crosses the level.
@@ -667,12 +682,13 @@ fn onset_rise(rms: &[f32], onsets: &[usize]) -> Option<f64> {
             let step = r(j + 1) - r(j);
             j as f64 + if step > 0.0 { ((level - r(j)) / step).clamp(0.0, 1.0) } else { 0.0 }
         };
-        times.push((crossing(lo + 0.9 * (peak - lo)) - crossing(lo + 0.1 * (peak - lo))).max(0.0));
+        let time = (crossing(lo + 0.9 * (peak - lo)) - crossing(lo + 0.1 * (peak - lo))).max(ATTACK_FAST);
+        scores.push((libm::log(ATTACK_SLOW / time) / libm::log(ATTACK_SLOW / ATTACK_FAST)).clamp(0.0, 1.0));
     }
-    if times.is_empty() {
+    if scores.is_empty() {
         None
     } else {
-        Some(crate::np::median(&times))
+        Some(crate::np::mean(&scores))
     }
 }
 
@@ -680,23 +696,23 @@ fn onset_rise(rms: &[f32], onsets: &[usize]) -> Option<f64> {
 /// frames and length in samples.
 pub(crate) fn character_raw(
     mag: &[f32],
-    frames: usize,
     sr: f64,
     log_mel: &Matrix,
     rms: &[f32],
+    percussive: &[f32],
     onsets: &[usize],
     n_samples: usize,
 ) -> CharacterRaw {
     let mut raw = CharacterRaw::default();
+    let frames = mag.len() / spectral::BINS;
     if frames > 0 {
-        spectral_raw(mag, frames, mag.len() / frames, sr, &mut raw);
+        spectral_raw(mag, frames, spectral::BINS, sr, &mut raw);
     } else {
-        raw.band_db = [f64::NEG_INFINITY; 5];
         raw.flatness_db = f64::NEG_INFINITY;
     }
     let power: Vec<f64> = rms.iter().map(|&v| v as f64 * v as f64).collect();
     raw.mel_change = mel_change(log_mel, &power);
-    raw.rise_hops = onset_rise(rms, onsets);
+    raw.sharpness = onset_sharpness(&self::rms(percussive), rms, onsets);
     let duration = n_samples as f64 / sr;
     let (mut num, mut den) = (0.0f64, 0.0f64);
     for (t, &w) in power.iter().enumerate() {
@@ -707,19 +723,30 @@ pub(crate) fn character_raw(
     raw
 }
 
-/// The twelve scores, each 0..1, by name.
+/// The eleven scores, each 0..1, by name.
 pub(crate) fn character_scores(raw: &CharacterRaw) -> Vec<(&'static str, f64)> {
     let unit = |x: f64| if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
-    let mut out: Vec<(&'static str, f64)> =
-        BANDS.iter().zip(raw.band_db).map(|((name, _, _), db)| (*name, unit(1.0 - db / BAND_FLOOR_DB))).collect();
-    let attack = raw
-        .rise_hops
-        .map_or(0.0, |t| libm::log(ATTACK_SLOW / t.max(ATTACK_FAST)) / libm::log(ATTACK_SLOW / ATTACK_FAST));
+    // A band's power against the rest, in dB, around its reference; no power at all is 0, all of it 1.
+    let band = |p: f64, reference: f64| {
+        if p <= 0.0 {
+            0.0
+        } else if p >= 1.0 {
+            1.0
+        } else {
+            unit(0.5 + (10.0 * libm::log10(p / (1.0 - p)) - reference) / (2.0 * BAND_SPAN_DB))
+        }
+    };
+    let mut out: Vec<(&'static str, f64)> = BANDS
+        .iter()
+        .zip(raw.band_share.iter().zip(BAND_REF_DB))
+        .map(|((name, _, _), (&p, r))| (*name, band(p, r)))
+        .collect();
+    let flat = unit(1.0 + raw.flatness_db / FLAT_SPAN_DB);
     out.extend([
         ("tonality", unit(raw.tonal_share)),
-        ("noise", unit(1.0 + raw.flatness_db / FLAT_SPAN_DB)),
+        ("noise", flat * flat),
         ("complexity", unit(raw.mel_change / COMPLEXITY_FULL)),
-        ("attack", unit(attack)),
+        ("attack", unit(raw.sharpness.unwrap_or(0.0))),
         ("pitch_stability", unit(raw.pitch_hold)),
         ("temporal_centroid", unit(raw.time_centre)),
     ]);

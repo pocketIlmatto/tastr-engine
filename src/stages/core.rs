@@ -161,7 +161,7 @@ fn set_features(
         card.set_feature(k, v);
     }
     let raw =
-        crate::features::character_raw(&ctx.mag, ctx.frames, ctx.sr, &ctx.log_mel, &ctx.rms, &onsets, ctx.y.len());
+        crate::features::character_raw(&ctx.mag, ctx.sr, &ctx.log_mel, &ctx.rms, &ctx.percussive, &onsets, ctx.y.len());
     for (k, v) in crate::features::character_scores(&raw) {
         card.set_feature(k, round_dec(v, 3));
     }
@@ -1122,6 +1122,17 @@ mod character_tests {
         })
     }
 
+    /// A kick (a falling 150-50 Hz sweep, 80 ms decay) every half second under a loud held chord.
+    fn kicks_under_pad() -> Vec<f32> {
+        signal(8.0, |t| {
+            let since = t % 0.5;
+            let pad = 0.25
+                * (libm::sin(2.0 * PI * 220.0 * t) + libm::sin(2.0 * PI * 277.2 * t) + libm::sin(2.0 * PI * 329.6 * t));
+            let sweep = 50.0 + 100.0 * libm::exp(-since / 0.02);
+            pad + 0.6 * libm::exp(-since / 0.08) * libm::sin(2.0 * PI * sweep * since)
+        })
+    }
+
     const NAMES: [&str; 11] = [
         "band_sub",
         "band_bass",
@@ -1158,11 +1169,35 @@ mod character_tests {
         for name in &NAMES[..5] {
             assert!((feature(&loud, name) - feature(&quiet, name)).abs() <= 0.002, "{name}");
         }
-        // White noise has most of its power high up, a little in the sub band (40 of 11,005 Hz, -24 dB).
+        // White noise: each band's share is its width over 11,005 Hz. The sub band (40 Hz) is 24 dB under the rest,
+        // 18 dB under its reference: 0. The mid band (3,000 Hz) is 4.3 dB under the rest, 5.7 dB over its
+        // reference: 0.69. The high band holds 64%: 1.
         let w = features(white());
         let b: Vec<f64> = NAMES[..5].iter().map(|n| feature(&w, n)).collect();
         assert!(b.windows(2).all(|p| p[0] < p[1]), "{b:?}");
-        assert!((b[0] - 0.4).abs() < 0.03 && b[4] > 0.9, "{b:?}");
+        assert!(b[0] == 0.0 && (b[3] - 0.69).abs() < 0.02 && b[4] == 1.0, "{b:?}");
+    }
+
+    #[test]
+    fn bands_score_against_the_rest_of_the_spectrum() {
+        use crate::features::{character_scores, CharacterRaw};
+        let score = |share: [f64; 5]| {
+            let s = character_scores(&CharacterRaw { band_share: share, ..Default::default() });
+            s[..5].iter().map(|(_, v)| *v).collect::<Vec<f64>>()
+        };
+        // The share at which a band's power is `db` against the rest.
+        let at = |db: f64| 1.0 / (1.0 + libm::pow(10.0, -db / 10.0));
+        // At its reference level a band scores 0.5, 15 dB either side 0 and 1.
+        let refs = [-6.0, -4.0, -8.0, -10.0, -16.0];
+        for (i, r) in refs.iter().enumerate() {
+            for (offset, want) in [(0.0, 0.5), (-15.0, 0.0), (15.0, 1.0), (7.5, 0.75)] {
+                let mut share = [0.0; 5];
+                share[i] = at(r + offset);
+                assert!((score(share)[i] - want).abs() < 1e-9, "{i} {offset}");
+            }
+        }
+        // No power at all is 0; all of it is 1.
+        assert_eq!(score([0.0, 0.0, 0.0, 0.0, 1.0]), vec![0.0, 0.0, 0.0, 0.0, 1.0]);
     }
 
     #[test]
@@ -1181,6 +1216,18 @@ mod character_tests {
     }
 
     #[test]
+    fn noise_squares_the_flatness_scale() {
+        use crate::features::{character_scores, CharacterRaw};
+        let noise = |db: f64| {
+            let s = character_scores(&CharacterRaw { flatness_db: db, ..Default::default() });
+            s.iter().find(|(k, _)| *k == "noise").unwrap().1
+        };
+        for (db, want) in [(0.0, 1.0), (-30.0, 0.25), (-20.0, 4.0 / 9.0), (-60.0, 0.0), (-80.0, 0.0)] {
+            assert!((noise(db) - want).abs() < 1e-12, "{db}");
+        }
+    }
+
+    #[test]
     fn tonality_and_noise() {
         let (s, c, w, k) = (features(sine()), features(chord()), features(white()), features(clicks()));
         for fs in [&s, &c, &w, &k] {
@@ -1194,17 +1241,22 @@ mod character_tests {
 
     #[test]
     fn complexity_rises_with_change() {
+        // A held synthetic chord and steady noise sit at the low end of real music (about 0.15), not at 0: the
+        // quiet bands between the partials still flicker from frame to frame.
         let (c, g, b) = (features(chord()), features(glide()), features(busy()));
-        assert!(feature(&c, "complexity") < 0.1, "{}", feature(&c, "complexity"));
-        assert!(feature(&features(white()), "complexity") < 0.1);
-        assert!(feature(&g, "complexity") > feature(&c, "complexity") + 0.05);
-        assert!(feature(&b, "complexity") > 0.6, "{}", feature(&b, "complexity"));
+        assert!(feature(&c, "complexity") < 0.2, "{}", feature(&c, "complexity"));
+        assert!(feature(&features(white()), "complexity") < 0.2);
+        assert!(feature(&g, "complexity") > feature(&c, "complexity") + 0.3);
+        assert!(feature(&b, "complexity") > 0.9, "{}", feature(&b, "complexity"));
     }
 
     #[test]
     fn attack_is_fast_for_clicks_and_slow_for_swells() {
         assert!(feature(&features(clicks()), "attack") > 0.9);
-        for (name, y) in [("swell", swell()), ("fade in", fade_in()), ("white", white())] {
+        // Kicks under a loud held chord: the whole mix rises by little at each kick, its percussive part sharply.
+        let v = feature(&features(kicks_under_pad()), "attack");
+        assert!(v > 0.6, "{v}");
+        for (name, y) in [("swell", swell()), ("fade in", fade_in()), ("white", white()), ("sine", sine())] {
             let v = feature(&features(y), "attack");
             assert!(v < 0.1, "{name} {v}");
         }
@@ -1238,9 +1290,9 @@ mod character_tests {
         }
         let raw = crate::features::character_raw(
             &[],
-            0,
             SR,
             &crate::features::Matrix { rows: 0, cols: 0, data: vec![] },
+            &[],
             &[],
             &[],
             0,
