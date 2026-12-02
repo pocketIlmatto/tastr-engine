@@ -18,7 +18,7 @@ tastr-engine = "0.6"
 ```
 
 Each release is also a tag `v<version>` in this repository, so a git dependency pinned to one works too:
-`tastr-engine = { git = "https://github.com/pocketIlmatto/tastr-engine", tag = "v0.6.1" }`. Needs Rust 1.88 or
+`tastr-engine = { git = "https://github.com/pocketIlmatto/tastr-engine", tag = "v0.6.2" }`. Needs Rust 1.88 or
 newer.
 
 ```rust
