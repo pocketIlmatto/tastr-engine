@@ -270,6 +270,28 @@ on the two datasets pulled in opposite directions.
 **Still open:** "driving" and "hypnotic" are at chance, and "atmospheric" shows on most tracks (its cut-off
 is too low). Descriptive tags (bass-heavy, percussive, swung) have no public labels. Details: [vibes.md](vibes.md).
 
+## Frequency bands and sound character
+
+Core 0.9.0 adds eleven descriptive scores to the card's features, each 0 to 1: five frequency bands (`band_sub`,
+`band_bass`, `band_lowmid`, `band_mid`, `band_high`), `tonality`, `noise`, `complexity`, `attack`,
+`pitch_stability` and `temporal_centroid`. The formulas are in
+[audio-terms.md](audio-terms.md#5-frequency-scales-that-match-hearing). They reuse the core stage's signals, so a
+card takes about 1% longer.
+
+- **Checked on:** synthetic signals in the unit tests (sine, chord, white noise, click train, swells, glide,
+  vibrato, fade-in, fast-changing chords), which land where the definitions say: white noise has noise 0.96 and
+  tonality 0, a sine the reverse; clicks have attack 1, swells and fades 0; a held note has pitch stability 1,
+  vibrato 0.18 and a glide 0.07; a linear fade-in has temporal centroid 0.75. On a small set of short
+  produced test songs the scores sat in the middle of the range rather than at either end (bass bands high,
+  noise low, the rest between about 0.2 and 0.6), but those songs were made the same way and spread little.
+- **No listener labels yet.** The constants (the -40 dB band floor, the 20 dB peak test, the 60 dB flatness
+  span, 0.08 for complexity, 1 and 12 hops for attack, 10 cents for pitch) were picked from the synthetic signals
+  and that small set, not fitted.
+
+**Still open:** check the spread on a real catalogue (GTZAN or MTG-Jamendo) and refit the constants if the
+scores pile up at one end. Pitch stability follows the strongest peak, so in a full mix it also drops when the
+loudest instrument changes, not only when a note bends.
+
 ## Catalog lookups
 
 Not an engine change, but a second opinion on it: with lookups turned on, the card shows the BPM and key

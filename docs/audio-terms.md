@@ -19,7 +19,7 @@ progression, a bass line, a kick on every beat and off-beat hats at 120 BPM) wit
 3. [Frames, hops and windows](#3-frames-hops-and-windows)
 4. [From time to frequency](#4-from-time-to-frequency): Fourier transform, FFT, STFT, spectrogram, bins
 5. [Frequency scales that match hearing](#5-frequency-scales-that-match-hearing): mel, log mel, MFCC, CQT,
-   chroma, spectral centroid
+   chroma, spectral centroid, bands and sound character
 6. [Pulling a mix apart](#6-pulling-a-mix-apart): HPSS, masks, NMF, filters, drum envelopes, stems, drum models
 7. [Rhythm](#7-rhythm): onsets, onset envelope, peak picking, tempogram, beat tracking, downbeats, pulse
    clarity, swing
@@ -205,6 +205,34 @@ bass doubles.
 Bright, trebly sounds have a high centroid; dull or bassy ones a low one. Tastr's **brightness** feature is
 the mean centroid divided by 3,500 Hz, clipped to 0..1. It feeds track energy, the dark and bright vibes and
 the mix tip. **low_end** is the share of STFT power below 150 Hz.
+
+**Bands and sound character.** The core stage also scores eleven things about the whole track, each 0 to 1
+and rounded to 3 decimals, from signals it already has (the STFT magnitude, the log mel, RMS and the onsets).
+Power means squared STFT magnitude; "power-weighted" means loud frames count for more.
+
+- **band_sub, band_bass, band_lowmid, band_mid, band_high** (20-60, 60-250, 250-1,000, 1,000-4,000 and
+  4,000 Hz to Nyquist): the band's share of the whole track's power from 20 Hz to Nyquist, in dB, as
+  `clip(1 + dB / 40, 0, 1)`: all the power is 1, -40 dB or less is 0. Each band is scored on its own, so they
+  don't sum to 1, and the level of the track doesn't matter. A bin is 10.8 Hz wide, so the sub band holds under
+  four bins: each bin counts by the fraction of its width (half a bin either side of its centre) inside the band.
+- **tonality**: power-weighted mean over frames of the share of a frame's power (20 Hz to Nyquist) in its peaks:
+  a bin higher than both neighbours and 20 dB above the geometric mean of the bins 3 to 12 away on either side,
+  counted with its two neighbours. A sine is near 1, white noise near 0.
+- **noise**: power-weighted mean spectral flatness (geometric over arithmetic mean of the power, 20 Hz-10 kHz,
+  each bin floored 60 dB under the frame's mean), in dB, as `clip(1 + dB / 60, 0, 1)`. White noise is about
+  0.96, a sine near 0. It is measured differently from tonality, so the two are not mirror images.
+- **complexity**: mean cosine distance between neighbouring log-mel frames (each pair weighted by the quieter
+  frame's RMS power), divided by 0.08 and clipped. A held chord is near 0, chords changing every 150 ms reach 1.
+- **attack**: for each onset, the time the loudness (RMS) takes to go from 10% to 90% of its rise to the nearest
+  peak (looking up to 16 hops either side; an onset that rises less than 2 dB counts as slow), then the median
+  time `T` in hops as `clip(ln(12 / T) / ln(12), 0, 1)`: one hop (23 ms) or less is 1, 12 hops (280 ms) or more
+  is 0. Clicks and drum hits are near 1, swells and fades near 0, and a track with no onsets gets 0.
+- **pitch_stability**: over frames whose tonality is at least 0.5, the strongest peak between 80 Hz and 5 kHz
+  (its frequency refined by a parabola through the log power of three bins); the power-weighted share of
+  neighbouring pairs of such frames where it moved by 10 cents or less, octaves folded. A held note is near 1, a
+  glide or a strong vibrato much lower; no tonal frames gives 0.
+- **temporal_centroid**: the power-weighted mean frame time (RMS squared) over the duration. 0.5 is centred; a
+  fade-in is above 0.5 (a linear one gives 0.75).
 
 ## 6. Pulling a mix apart
 
@@ -400,6 +428,8 @@ breakdown...) come from relative energy, as the Glossary describes.
 | CQT | Semitone-spaced spectrum | `bass_cqt`: C1-B3, 36 bins |
 | Chroma | 12 pitch classes, octaves folded | `signals.chroma` (harmonic part) |
 | Spectral centroid | Average frequency, weighted by magnitude | `brightness` = centroid / 3500 Hz |
+| Band share | A frequency band's part of the power, in dB | `band_sub` ... `band_high` |
+| Spectral flatness | Geometric over arithmetic mean of the power: noise-like near 1 | `noise` |
 | HPSS | Split into sustained and percussive parts | `signals.hpss` |
 | Soft mask | Per-cell weights that split a spectrogram | HPSS (power 2) |
 | NMF | Spectrogram ≈ templates × activations | drum parts, `drums.rs` |

@@ -160,6 +160,11 @@ fn set_features(
     ] {
         card.set_feature(k, v);
     }
+    let raw =
+        crate::features::character_raw(&ctx.mag, ctx.frames, ctx.sr, &ctx.log_mel, &ctx.rms, &onsets, ctx.y.len());
+    for (k, v) in crate::features::character_scores(&raw) {
+        card.set_feature(k, round_dec(v, 3));
+    }
 }
 
 /// The key and its alternatives, when the track has any pitch content.
@@ -1017,5 +1022,229 @@ mod tests {
         }
         let no = |_: &[f64]| (0.5, 5.0);
         assert_eq!(double_for_fast_backbeat(86.0, frames, &no).0, 86.0);
+    }
+}
+
+#[cfg(test)]
+mod character_tests {
+    use super::super::{run_only, Ctx};
+    use core::f64::consts::PI;
+
+    const SR: f64 = crate::SR as f64;
+
+    /// The core stage's features for `y`, by name.
+    fn features(y: Vec<f32>) -> Vec<(String, f64)> {
+        let mut ctx = Ctx::with_bass(y, None, false);
+        run_only(&mut ctx, &["core"]).features
+    }
+
+    fn feature(fs: &[(String, f64)], name: &str) -> f64 {
+        fs.iter().find(|(k, _)| k == name).unwrap_or_else(|| panic!("no {name}")).1
+    }
+
+    /// `seconds` of audio from a function of the time in seconds.
+    fn signal(seconds: f64, f: impl Fn(f64) -> f64) -> Vec<f32> {
+        (0..(seconds * SR) as usize).map(|i| f(i as f64 / SR) as f32).collect()
+    }
+
+    /// Uniform white noise in -1..1 from a fixed linear congruential generator.
+    fn noise(n: usize, seed: u64) -> Vec<f64> {
+        let mut s = seed;
+        (0..n)
+            .map(|_| {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (s >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+            })
+            .collect()
+    }
+
+    /// A sine whose frequency follows `freq(t)`, phase accumulated sample by sample.
+    fn tone(seconds: f64, amp: impl Fn(f64) -> f64, freq: impl Fn(f64) -> f64) -> Vec<f32> {
+        let mut phase = 0.0f64;
+        (0..(seconds * SR) as usize)
+            .map(|i| {
+                let t = i as f64 / SR;
+                phase += 2.0 * PI * freq(t) / SR;
+                (amp(t) * libm::sin(phase)) as f32
+            })
+            .collect()
+    }
+
+    fn sine() -> Vec<f32> {
+        tone(6.0, |_| 0.5, |_| 440.0)
+    }
+
+    fn white() -> Vec<f32> {
+        noise((6.0 * SR) as usize, 7).into_iter().map(|v| (0.3 * v) as f32).collect()
+    }
+
+    fn clicks() -> Vec<f32> {
+        (0..(6.0 * SR) as usize).map(|i| if i.is_multiple_of(SR as usize / 4) { 0.9 } else { 0.0 }).collect()
+    }
+
+    /// A chord swelling in and out over two seconds, three times.
+    fn swell() -> Vec<f32> {
+        let a = |t: f64| 0.3 * libm::sin(PI * t / 2.0).powi(2);
+        signal(6.0, |t| {
+            a(t) * (libm::sin(2.0 * PI * 220.0 * t) + libm::sin(2.0 * PI * 277.2 * t) + libm::sin(2.0 * PI * 329.6 * t))
+        })
+    }
+
+    fn chord() -> Vec<f32> {
+        signal(6.0, |t| {
+            0.2 * (libm::sin(2.0 * PI * 261.6 * t) + libm::sin(2.0 * PI * 329.6 * t) + libm::sin(2.0 * PI * 392.0 * t))
+        })
+    }
+
+    /// A tone gliding an octave either side of 440 Hz and back every two seconds.
+    fn glide() -> Vec<f32> {
+        tone(6.0, |_| 0.5, |t| 440.0 * libm::exp2(libm::sin(PI * t)))
+    }
+
+    /// 440 Hz with a 6 Hz vibrato of a quarter tone either way.
+    fn vibrato() -> Vec<f32> {
+        tone(6.0, |_| 0.5, |t| 440.0 * libm::exp2(0.5 / 12.0 * libm::sin(2.0 * PI * 6.0 * t)))
+    }
+
+    fn fade_in() -> Vec<f32> {
+        let n = noise((6.0 * SR) as usize, 11);
+        signal(6.0, |t| 0.5 * t / 6.0 * n[(t * SR) as usize])
+    }
+
+    /// A new random three-note chord every 150 ms, each note anywhere over three octaves: dense, changing
+    /// material.
+    fn busy() -> Vec<f32> {
+        let notes = noise(512, 5);
+        signal(6.0, |t| {
+            let i = (t / 0.15) as usize;
+            let f = |j: usize| 110.0 * libm::exp2(1.5 * (notes[j % 512] + 1.0));
+            (0..3).map(|j| 0.2 * libm::sin(2.0 * PI * f(3 * i + j) * t)).sum()
+        })
+    }
+
+    const NAMES: [&str; 11] = [
+        "band_sub",
+        "band_bass",
+        "band_lowmid",
+        "band_mid",
+        "band_high",
+        "tonality",
+        "noise",
+        "complexity",
+        "attack",
+        "pitch_stability",
+        "temporal_centroid",
+    ];
+
+    /// Every new feature is on the card, 0..1, rounded to 3 decimals.
+    fn check(fs: &[(String, f64)]) {
+        for name in NAMES {
+            let v = feature(fs, name);
+            assert!((0.0..=1.0).contains(&v), "{name} {v}");
+            assert_eq!(v, crate::np::round_dec(v, 3), "{name} {v}");
+        }
+    }
+
+    #[test]
+    fn bands_follow_the_frequency_not_the_level() {
+        let sub = features(tone(4.0, |_| 0.5, |_| 40.0));
+        check(&sub);
+        assert!(feature(&sub, "band_sub") > 0.95);
+        for name in ["band_lowmid", "band_mid", "band_high"] {
+            assert!(feature(&sub, name) < 0.05, "{name}");
+        }
+        let (loud, quiet) = (features(sine()), features(tone(6.0, |_| 0.02, |_| 440.0)));
+        assert!(feature(&loud, "band_lowmid") > 0.95 && feature(&loud, "band_sub") < 0.05);
+        for name in &NAMES[..5] {
+            assert!((feature(&loud, name) - feature(&quiet, name)).abs() <= 0.002, "{name}");
+        }
+        // White noise has most of its power high up, a little in the sub band (40 of 11,005 Hz, -24 dB).
+        let w = features(white());
+        let b: Vec<f64> = NAMES[..5].iter().map(|n| feature(&w, n)).collect();
+        assert!(b.windows(2).all(|p| p[0] < p[1]), "{b:?}");
+        assert!((b[0] - 0.4).abs() < 0.03 && b[4] > 0.9, "{b:?}");
+    }
+
+    #[test]
+    fn partial_bins_count_by_their_overlap() {
+        let df = SR / 2048.0;
+        // Every bin from 20 Hz to Nyquist is shared out exactly once across the five bands.
+        for k in 3..1024 {
+            let sum: f64 = crate::features::BANDS
+                .iter()
+                .map(|(_, lo, hi)| crate::features::bin_weight(k, df, *lo, hi.min(SR / 2.0)))
+                .sum();
+            assert!((sum - 1.0).abs() < 1e-12, "{k} {sum}");
+        }
+        let sub: f64 = (0..1025).map(|k| crate::features::bin_weight(k, df, 20.0, 60.0)).sum();
+        assert!((sub - 40.0 / df).abs() < 1e-12, "{sub}");
+    }
+
+    #[test]
+    fn tonality_and_noise() {
+        let (s, c, w, k) = (features(sine()), features(chord()), features(white()), features(clicks()));
+        for fs in [&s, &c, &w, &k] {
+            check(fs);
+        }
+        assert!(feature(&s, "tonality") > 0.95 && feature(&c, "tonality") > 0.9);
+        assert!(feature(&w, "tonality") < 0.05 && feature(&k, "tonality") < 0.05);
+        assert!(feature(&w, "noise") > 0.8 && feature(&k, "noise") > 0.8);
+        assert!(feature(&s, "noise") < 0.1 && feature(&c, "noise") < 0.1);
+    }
+
+    #[test]
+    fn complexity_rises_with_change() {
+        let (c, g, b) = (features(chord()), features(glide()), features(busy()));
+        assert!(feature(&c, "complexity") < 0.1, "{}", feature(&c, "complexity"));
+        assert!(feature(&features(white()), "complexity") < 0.1);
+        assert!(feature(&g, "complexity") > feature(&c, "complexity") + 0.05);
+        assert!(feature(&b, "complexity") > 0.6, "{}", feature(&b, "complexity"));
+    }
+
+    #[test]
+    fn attack_is_fast_for_clicks_and_slow_for_swells() {
+        assert!(feature(&features(clicks()), "attack") > 0.9);
+        for (name, y) in [("swell", swell()), ("fade in", fade_in()), ("white", white())] {
+            let v = feature(&features(y), "attack");
+            assert!(v < 0.1, "{name} {v}");
+        }
+    }
+
+    #[test]
+    fn pitch_stability_drops_for_glides_and_vibrato() {
+        assert!(feature(&features(sine()), "pitch_stability") > 0.95);
+        assert!(feature(&features(chord()), "pitch_stability") > 0.95);
+        assert!(feature(&features(vibrato()), "pitch_stability") < 0.5);
+        assert!(feature(&features(glide()), "pitch_stability") < 0.3);
+        // No tonal frames at all.
+        assert_eq!(feature(&features(white()), "pitch_stability"), 0.0);
+    }
+
+    #[test]
+    fn temporal_centroid_finds_where_the_loudness_sits() {
+        assert!((feature(&features(sine()), "temporal_centroid") - 0.5).abs() < 0.01);
+        // Power rising as t squared puts its centre at three quarters.
+        let v = feature(&features(fade_in()), "temporal_centroid");
+        assert!((v - 0.75).abs() < 0.02, "{v}");
+    }
+
+    #[test]
+    fn short_and_silent_audio() {
+        // Silence writes no features, as before; short audio writes all of them, in range.
+        assert!(features(vec![0.0; 22050]).iter().all(|(k, _)| !NAMES.contains(&k.as_str())));
+        for n in [1, 100, 2048, 11025] {
+            let y: Vec<f32> = sine().into_iter().take(n).collect();
+            check(&features(y));
+        }
+        let raw = crate::features::character_raw(
+            &[],
+            0,
+            SR,
+            &crate::features::Matrix { rows: 0, cols: 0, data: vec![] },
+            &[],
+            &[],
+            0,
+        );
+        assert!(crate::features::character_scores(&raw).iter().all(|(_, v)| *v == 0.0));
     }
 }
