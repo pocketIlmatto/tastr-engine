@@ -3,6 +3,18 @@
 Each release's notes are its section here: the release workflow refuses a version without one
 ([docs/ci.md](docs/ci.md#release)). Add the section in the pull request that bumps `version` in `Cargo.toml`.
 
+## 0.6.3
+
+- Damaged or hostile files no longer stop the program that runs the engine. An MP4 box whose 64-bit size ran past
+  the end of the file could make the decoder panic, and a WAV header that declared a sample rate of billions of Hz
+  made the resampler ask for over 100 GB; both are now errors like any file that can't be decoded.
+- Sample rates must be between 1 kHz and 768 kHz, in files and in `dj::analyze_pcm`. `resample::try_resample`
+  refuses those and any pair of rates whose filter would need more than 128 MB; `resample::resample` is unchanged.
+- The C interface (`tastr_card`, `tastr_dj`, `tastr_bench`, `tastr_signals` and the rest) returns an error code
+  with the message "engine panicked: ..." if anything inside panics, and the native library is built to unwind
+  for that. Results don't change, and the WebAssembly build behaves as before.
+- A fuzz target runs `load` on random bytes in CI (docs/ci.md#fuzzing).
+
 ## 0.6.2
 
 - Cards carry eleven more scores, each from 0 to 1, in `features`: five frequency bands (`band_sub`, `band_bass`,

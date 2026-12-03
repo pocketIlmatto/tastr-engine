@@ -51,6 +51,9 @@ fn decode_from(bytes: Vec<u8>) -> Result<Decoded, String> {
     let track_id = track.id;
     let params = track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("no audio track")?;
     let sr = params.sample_rate.unwrap_or(0);
+    if sr != 0 {
+        crate::resample::check_rate(sr)?;
+    }
     // Gapless trims the encoder delay and padding MP3 files declare, as libsndfile/mpg123 do. (0.6 moved the
     // switch from the format to the decoder; it is on by default, set here so it stays on.)
     let mut decoder = symphonia::default::get_codecs()
@@ -60,6 +63,7 @@ fn decode_from(bytes: Vec<u8>) -> Result<Decoded, String> {
     if sr == 0 || samples.is_empty() {
         return Err("no audio decoded".into());
     }
+    crate::resample::check_rate(sr)?;
     if let Some(e) = edit {
         samples = e.apply(samples, sr);
     }
@@ -127,7 +131,7 @@ impl Mp4Edit {
     fn apply(&self, samples: Vec<f32>, sr: u32) -> Vec<f32> {
         let skip = ((self.skip as f64) * sr as f64 / self.media_timescale as f64).round() as usize;
         let keep = (self.seconds * sr as f64).round() as usize;
-        let end = (skip + keep).min(samples.len());
+        let end = skip.saturating_add(keep).min(samples.len());
         samples[skip.min(end)..end].to_vec()
     }
 }
@@ -145,18 +149,21 @@ fn boxes(b: &[u8]) -> Vec<(&[u8], &[u8])> {
     let mut out = Vec::new();
     let mut i = 0;
     while i + 8 <= b.len() {
-        let (mut size, mut head) = (be32(b, i).unwrap_or(0) as usize, 8);
+        let (mut size, mut head) = (be32(b, i).unwrap_or(0), 8usize);
         if size == 1 {
-            size = be64(b, i + 8).unwrap_or(0) as usize;
+            size = be64(b, i + 8).unwrap_or(0);
             head = 16;
         } else if size == 0 {
-            size = b.len() - i;
+            size = (b.len() - i) as u64;
         }
-        if size < head || i + size > b.len() {
+        // A damaged or hostile 64-bit size can be anything: stop at one that runs past the end, without letting
+        // `i + size` wrap (or a u64 size truncate on a 32-bit target) into a range that passes the check.
+        let end = usize::try_from(size).ok().and_then(|s| i.checked_add(s));
+        let Some(end) = end.filter(|&e| size >= head as u64 && e <= b.len()) else {
             break;
-        }
-        out.push((&b[i + 4..i + 8], &b[i + head..i + size]));
-        i += size;
+        };
+        out.push((&b[i + 4..i + 8], &b[i + head..end]));
+        i = end;
     }
     out
 }
@@ -217,5 +224,81 @@ fn first_edit(elst: &[u8]) -> Option<(u64, u64)> {
         Some((be64(elst, 8)?, be64(elst, 16)?))
     } else {
         Some((be32(elst, 8)?, be32(elst, 12)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 16-bit mono WAV header declaring `rate` Hz, then `n` silent samples.
+    fn wav(rate: u32, n: u32) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + 2 * n).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        b.extend_from_slice(&1u16.to_le_bytes()); // mono
+        b.extend_from_slice(&rate.to_le_bytes());
+        b.extend_from_slice(&rate.wrapping_mul(2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&(2 * n).to_le_bytes());
+        b.resize(b.len() + 2 * n as usize, 0);
+        b
+    }
+
+    /// 100 bytes: an ftyp box, then a box whose 64-bit size makes `offset + size` wrap past zero.
+    fn wrapping_mp4() -> Vec<u8> {
+        let mut b = vec![0, 0, 0, 16];
+        b.extend_from_slice(b"ftypM4A \0\0\0\0");
+        b.extend_from_slice(&[0, 0, 0, 1]);
+        b.extend_from_slice(b"moov");
+        b.extend_from_slice(&u64::MAX.to_be_bytes());
+        b.resize(100, 0);
+        b
+    }
+
+    #[test]
+    fn a_box_size_that_wraps_stops_the_walk() {
+        let b = wrapping_mp4();
+        assert_eq!(boxes(&b).len(), 1);
+        assert!(mp4_edit(&b).is_none());
+        assert!(decode(b).is_err());
+        // Any size past the end, 32- or 64-bit, ends the walk too.
+        for big in [u64::MAX - 15, u64::MAX - 16, 1 << 40, 85, 101] {
+            let mut b = wrapping_mp4();
+            b[24..32].copy_from_slice(&big.to_be_bytes());
+            assert_eq!(boxes(&b).len(), 1, "size {big}");
+        }
+    }
+
+    #[test]
+    fn boxes_still_read_well_formed_files() {
+        let mut b = wrapping_mp4();
+        b[24..32].copy_from_slice(&84u64.to_be_bytes()); // exactly to the end
+        let found = boxes(&b);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[1].0, b"moov");
+        assert_eq!(found[1].1.len(), 84 - 16);
+    }
+
+    #[test]
+    fn sample_rates_outside_the_range_are_refused() {
+        for rate in [4_000_000_000, 768_001, 999] {
+            let e = decode(wav(rate, 4000)).err().unwrap_or_default();
+            assert!(e.contains("sample rate"), "{rate}: {e}");
+        }
+        for rate in [8_000, 44_100, 768_000] {
+            let d = decode(wav(rate, 4000)).unwrap();
+            assert_eq!((d.sr, d.samples.len()), (rate, 4000));
+        }
+    }
+
+    #[test]
+    fn a_huge_sample_rate_is_an_error_from_load() {
+        assert!(crate::load(wav(4_000_000_000, 4000)).is_err());
     }
 }

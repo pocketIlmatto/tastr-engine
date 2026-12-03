@@ -1,0 +1,24 @@
+# Fuzz targets for the engine (docs/ci.md#fuzzing). Its own workspace, built only by cargo-fuzz on nightly; the
+# crate and crates.io never see it.
+[package]
+name = "tastr-engine-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tastr-engine = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false

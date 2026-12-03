@@ -34,7 +34,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(feature = "decode")]
 pub fn load(bytes: Vec<u8>) -> Result<Vec<f32>, String> {
     let d = decode::decode(bytes)?;
-    Ok(resample::resample(&d.samples, d.sr, SR))
+    resample::try_resample(&d.samples, d.sr, SR)
 }
 
 /// The whole card for the audio. `beats_per_bar` (3 or 4) sets
@@ -180,17 +180,15 @@ pub mod ffi {
         hits: *const f64,
         hits_n: usize,
     ) -> i32 {
-        let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
-        CARD.with(|c| c.borrow_mut().clear());
-        let parsed = unsafe { read_hits(hits, hits_n) };
-        match parsed.and_then(|h| load(bytes).map(|y| (y, h))) {
-            Ok((y, h)) => finish(card_json(y, meter(beats_per_bar), h)),
-            Err(e) => {
-                let n = e.len() as i32;
-                CARD.with(|c| *c.borrow_mut() = e);
-                -(n + 1)
+        guard(|| {
+            let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
+            CARD.with(|c| c.borrow_mut().clear());
+            let parsed = unsafe { read_hits(hits, hits_n) };
+            match parsed.and_then(|h| load(bytes).map(|y| (y, h))) {
+                Ok((y, h)) => finish(card_json(y, meter(beats_per_bar), h)),
+                Err(e) => fail(e),
             }
-        }
+        })
     }
 
     /// The same from audio already decoded: `n` mono float32 samples at 22,050 Hz at `ptr`, which must come
@@ -216,17 +214,15 @@ pub mod ffi {
         hits: *const f64,
         hits_n: usize,
     ) -> i32 {
-        let bytes = unsafe { Vec::from_raw_parts(ptr, 4 * n, 4 * n) };
-        let y: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-        drop(bytes);
-        match unsafe { read_hits(hits, hits_n) } {
-            Ok(h) => finish(card_json(y, meter(beats_per_bar), h)),
-            Err(e) => {
-                let len = e.len() as i32;
-                CARD.with(|c| *c.borrow_mut() = e);
-                -(len + 1)
+        guard(|| {
+            let bytes = unsafe { Vec::from_raw_parts(ptr, 4 * n, 4 * n) };
+            let y: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+            drop(bytes);
+            match unsafe { read_hits(hits, hits_n) } {
+                Ok(h) => finish(card_json(y, meter(beats_per_bar), h)),
+                Err(e) => fail(e),
             }
-        }
+        })
     }
 
     /// The DJ analysis (dj.rs) of the `len` file bytes at `ptr`, as JSON; return value and buffer as tastr_card.
@@ -236,15 +232,13 @@ pub mod ffi {
     #[cfg(feature = "decode")]
     #[no_mangle]
     pub unsafe extern "C" fn tastr_dj(ptr: *mut u8, len: usize, beats_per_bar: i32) -> i32 {
-        let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
-        match load(bytes) {
-            Ok(y) => finish(dj_json(y, beats_per_bar)),
-            Err(e) => {
-                let n = e.len() as i32;
-                CARD.with(|c| *c.borrow_mut() = e);
-                -(n + 1)
+        guard(|| {
+            let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
+            match load(bytes) {
+                Ok(y) => finish(dj_json(y, beats_per_bar)),
+                Err(e) => fail(e),
             }
-        }
+        })
     }
 
     /// The same from `n` mono float32 samples at 22,050 Hz, as tastr_card_f32.
@@ -253,10 +247,12 @@ pub mod ffi {
     /// As tastr_card_f32.
     #[no_mangle]
     pub unsafe extern "C" fn tastr_dj_f32(ptr: *mut u8, n: usize, beats_per_bar: i32) -> i32 {
-        let bytes = unsafe { Vec::from_raw_parts(ptr, 4 * n, 4 * n) };
-        let y: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
-        drop(bytes);
-        finish(dj_json(y, beats_per_bar))
+        guard(|| {
+            let bytes = unsafe { Vec::from_raw_parts(ptr, 4 * n, 4 * n) };
+            let y: Vec<f32> = bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
+            drop(bytes);
+            finish(dj_json(y, beats_per_bar))
+        })
     }
 
     fn dj_json(y: Vec<f32>, beats_per_bar: i32) -> String {
@@ -277,17 +273,42 @@ pub mod ffi {
     /// `line` must point at `line_len` readable bytes and `data` at `n` readable float64 values (or `n` be 0).
     #[no_mangle]
     pub unsafe extern "C" fn tastr_bench(line: *const u8, line_len: usize, data: *const f64, n: usize) -> i32 {
-        let line = unsafe { std::slice::from_raw_parts(line, line_len) };
-        let data: &[f64] = if n == 0 || data.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(data, n) } };
-        let res = std::str::from_utf8(line).map_err(|e| e.to_string()).and_then(|l| bench::call(l, data));
-        match res {
-            Ok(j) => finish(j.to_string()),
-            Err(e) => {
-                let len = e.len() as i32;
-                CARD.with(|c| *c.borrow_mut() = e);
-                -(len + 1)
+        guard(|| {
+            let line = unsafe { std::slice::from_raw_parts(line, line_len) };
+            let data: &[f64] =
+                if n == 0 || data.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(data, n) } };
+            let res = std::str::from_utf8(line).map_err(|e| e.to_string()).and_then(|l| bench::call(l, data));
+            match res {
+                Ok(j) => finish(j.to_string()),
+                Err(e) => fail(e),
             }
-        }
+        })
+    }
+
+    /// Keeps `e` for `tastr_card_ptr` and returns -(its length + 1), the C interface's error code.
+    fn fail(e: String) -> i32 {
+        let n = e.len() as i32;
+        CARD.with(|c| *c.borrow_mut() = e);
+        -(n + 1)
+    }
+
+    /// Runs `f`, turning a panic into an error return instead of letting it unwind into the caller (undefined
+    /// behaviour across `extern "C"`, an abort in practice). The native library is built with `panic = "unwind"`
+    /// for this; the WebAssembly target always aborts on a panic, so there it changes nothing.
+    #[cfg(test)]
+    pub(crate) fn guard_for_tests(f: impl FnOnce() -> i32) -> i32 {
+        guard(f)
+    }
+
+    fn guard(f: impl FnOnce() -> i32) -> i32 {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
+            let what = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown".into());
+            fail(format!("engine panicked: {what}"))
+        })
     }
 
     fn meter(beats_per_bar: i32) -> Option<i64> {
@@ -346,21 +367,19 @@ pub mod ffi {
     #[cfg(feature = "decode")]
     #[no_mangle]
     pub unsafe extern "C" fn tastr_signals(ptr: *mut u8, len: usize) -> i32 {
-        let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
-        OUT.with(|o| o.borrow_mut().clear());
-        match load(bytes) {
-            Ok(y) => {
-                let out = signals(y);
-                let n = out.len() as i32;
-                OUT.with(|o| *o.borrow_mut() = out);
-                n
+        guard(|| {
+            let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
+            OUT.with(|o| o.borrow_mut().clear());
+            match load(bytes) {
+                Ok(y) => {
+                    let out = signals(y);
+                    let n = out.len() as i32;
+                    OUT.with(|o| *o.borrow_mut() = out);
+                    n
+                }
+                Err(e) => fail(e),
             }
-            Err(e) => {
-                let n = e.len() as i32;
-                CARD.with(|c| *c.borrow_mut() = e);
-                -(n + 1)
-            }
-        }
+        })
     }
 
     fn with<T>(i: usize, f: impl Fn(&(&'static str, Matrix)) -> T, empty: T) -> T {
@@ -390,5 +409,38 @@ pub mod ffi {
     #[no_mangle]
     pub extern "C" fn tastr_out_len(i: usize) -> usize {
         with(i, |(_, m)| m.data.len(), 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ffi::*;
+
+    #[test]
+    fn a_panic_inside_the_c_interface_is_an_error_code() {
+        // A drum-hit buffer can't panic, so call the guard the exported functions use through tastr_bench with
+        // a line no op accepts (an ordinary error), then through a closure that panics.
+        let line = b"no-such-op";
+        let n = unsafe { tastr_bench(line.as_ptr(), line.len(), std::ptr::null(), 0) };
+        assert!(n < 0);
+        let n = super::ffi::guard_for_tests(|| panic!("boom"));
+        assert!(n < 0);
+        let msg = unsafe { std::slice::from_raw_parts(tastr_card_ptr(), (-n - 1) as usize) };
+        assert_eq!(std::str::from_utf8(msg).unwrap(), "engine panicked: boom");
+    }
+
+    #[cfg(feature = "decode")]
+    #[test]
+    fn a_malformed_mp4_is_an_error_code_not_an_abort() {
+        let mut b = vec![0, 0, 0, 16];
+        b.extend_from_slice(b"ftypM4A \0\0\0\0");
+        b.extend_from_slice(&[0, 0, 0, 1]);
+        b.extend_from_slice(b"moov");
+        b.extend_from_slice(&u64::MAX.to_be_bytes());
+        b.resize(100, 0);
+        let len = b.len();
+        let ptr = tastr_alloc(len);
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), ptr, len) };
+        assert!(unsafe { tastr_card(ptr, len, 0) } < 0);
     }
 }

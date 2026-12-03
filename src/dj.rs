@@ -113,7 +113,7 @@ pub fn analyze_pcm(samples: &[f32], sample_rate: u32, channels: u16, opts: &DjOp
     } else {
         samples.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect()
     };
-    Ok(analyze_mono(crate::resample::resample(&mono, sample_rate, SR), opts))
+    Ok(analyze_mono(crate::resample::try_resample(&mono, sample_rate, SR)?, opts))
 }
 
 /// Analyze an audio file's bytes (WAV, MP3, FLAC, Ogg Vorbis, AAC/M4A, ...), decoded by the engine.

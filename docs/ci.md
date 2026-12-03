@@ -20,6 +20,21 @@ The Tastr app has more tests of the engine (whole cards compared with stored one
 the app when it moves to a newer commit of this repository, so a change here that passes can still be sent back
 from there.
 
+## Fuzzing
+
+`fuzz.yml` runs the fuzz target in `fuzz/` (cargo-fuzz, nightly Rust) for three minutes: on pull requests that
+change the decoder, the resampler, the C interface or the fuzz target, every Monday, and on **Run workflow**. The
+target feeds random bytes to `load` (decode, then resample), which may refuse them but must not panic, abort or
+make a huge allocation. A failing input is kept as the run's `fuzz-crash` artifact. It isn't a required check.
+
+Run it locally with:
+
+```sh
+rustup toolchain install nightly --profile minimal
+cargo install cargo-fuzz --locked
+cargo +nightly fuzz run decode -- -max_total_time=180 -max_len=4096
+```
+
 ## Codex code reviews
 
 OpenAI Codex reviews each pull request as an advisory second reviewer, following the guidelines in

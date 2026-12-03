@@ -1,6 +1,6 @@
 [package]
 name = "tastr-engine"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2021"
 license = "MIT"
 description = "Tastr's music analysis engine: BPM, beats, downbeats, meter, key, sections and more, in pure Rust (native and WebAssembly)."
@@ -37,4 +37,6 @@ miniz_oxide = "0.9"
 opt-level = 3
 lto = true
 codegen-units = 1
-panic = "abort"
+# Unwind, not abort, so the C interface (src/lib.rs, ffi) can turn a panic into an error code instead of taking
+# down the program that loaded the library. The WebAssembly target always aborts on a panic.
+panic = "unwind"
