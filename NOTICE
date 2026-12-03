@@ -14,6 +14,10 @@ Third-party crates
   symphonia (optional "decode" feature, on by default): MPL-2.0.
   rustfft: MIT OR Apache-2.0. libm: MIT OR Apache-2.0. miniz_oxide: MIT OR Zlib OR Apache-2.0.
 
+Fuzzing only (fuzz/, its own workspace; not part of the crate or its builds)
+  libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA. It bundles LLVM's libFuzzer, under the University of Illinois/NCSA
+  Open Source License.
+
 Not included
   The optional ADTOF drum model Tastr's server can use (CC BY-NC-SA) is not part of this crate; the engine
   only accepts its hits as input.
