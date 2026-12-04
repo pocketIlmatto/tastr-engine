@@ -105,7 +105,9 @@ before it is mixed to mono and resampled. Its numbers go in the card's `extras["
 - **LUFS** (`lufs`): integrated loudness per ITU-R BS.1770-4 and EBU R128. Each channel goes through the
   **K-weighting** (a high shelf of about +4 dB above 1.5 kHz, then a high-pass at about 38 Hz, roughly how loud
   frequencies sound), its mean square is taken over 400 ms blocks that overlap by 75%, and the channels are added
-  (weight 1 for the front channels, 1.41 for surrounds, 0 for the LFE). Blocks below -70 LUFS are dropped, then
+  (weight 1 for the front channels, 1.41 for surrounds, 0 for the LFE). Only mono, stereo and 5.1 files are
+  measured this way; other channel counts (5.0, quad, 7.1) would need their layout to weight the channels, so they
+  fall back to the mono measurement described below the list. Blocks below -70 LUFS are dropped, then
   blocks more than 10 LU below the loudness of the rest, and what is left is averaged. Streaming services
   normalise to about -14 LUFS; club masters often sit around -6 to -9. The filters are made from their analogue
   prototypes for any rate, and give the coefficients printed in the standard at 48 kHz (tested).

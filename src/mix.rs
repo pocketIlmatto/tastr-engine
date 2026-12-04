@@ -103,12 +103,16 @@ fn k_weighting(sr: f64) -> [([f64; 3], [f64; 2]); 2] {
     [shelf, highpass]
 }
 
-/// BS.1770's channel weights by position in the usual orders (mono, stereo, 5.1 as L R C LFE Ls Rs): 1 for the
-/// front channels, 0 for the LFE, 1.41 for the surrounds.
+/// The channel counts the meter takes: mono, stereo and 5.1. Other counts (5.0, quad, 7.1...) don't say which
+/// channel is which without the layout, so they are left unmeasured rather than weighted wrongly.
+const CHANNEL_COUNTS: [usize; 3] = [1, 2, 6];
+
+/// BS.1770's channel weights by position, 5.1 in the usual decoded order L R C LFE Ls Rs: 1 for the front
+/// channels, 0 for the LFE, 1.41 for the surrounds.
 fn channel_weight(ch: usize, channels: usize) -> f64 {
     match (channels, ch) {
-        (6.., 3) => 0.0,
-        (6.., 4 | 5) => 1.41,
+        (6, 3) => 0.0,
+        (6, 4 | 5) => 1.41,
         _ => 1.0,
     }
 }
@@ -179,9 +183,10 @@ pub struct Meter {
 }
 
 impl Meter {
-    /// A meter for `channels`-channel audio at `sr` Hz; None for no channels or a rate outside 1 kHz to 768 kHz.
+    /// A meter for `channels`-channel audio at `sr` Hz; None for a channel count other than 1, 2 or 6, or a rate
+    /// outside 1 kHz to 768 kHz.
     pub fn new(sr: u32, channels: usize) -> Option<Meter> {
-        if channels == 0 || crate::resample::check_rate(sr).is_err() {
+        if !CHANNEL_COUNTS.contains(&channels) || crate::resample::check_rate(sr).is_err() {
             return None;
         }
         let srf = sr as f64;
@@ -247,24 +252,7 @@ impl Meter {
                 if a > self.sample_peak {
                     self.sample_peak = a;
                 }
-                let h = &mut self.history[c];
-                h.copy_within(1.., 0);
-                h[TP_TAPS - 1] = x;
-                // Interpolate only where it could beat the peak so far: no phase can exceed the history's
-                // largest sample times the phases' largest sum of absolute taps.
-                if self.factor > 1 && h.iter().fold(0.0f64, |m, v| m.max(v.abs())) * self.tp_gain > self.true_peak {
-                    for taps in &self.phases {
-                        let mut v = 0.0;
-                        for (t, hx) in taps.iter().zip(h.iter()) {
-                            v += t * hx;
-                        }
-                        if v.abs() > self.true_peak {
-                            self.true_peak = v.abs();
-                        }
-                    }
-                } else if a > self.true_peak {
-                    self.true_peak = a;
-                }
+                self.peak_step(c, x);
                 let [s1, s2] = &mut self.filters[c];
                 let k = s2.run(s1.run(x));
                 k_sum += self.weights[c] * k * k;
@@ -319,8 +307,37 @@ impl Meter {
         self.frames.push(out);
     }
 
+    /// One sample of channel `c` through the true-peak interpolator.
+    fn peak_step(&mut self, c: usize, x: f64) {
+        let h = &mut self.history[c];
+        h.copy_within(1.., 0);
+        h[TP_TAPS - 1] = x;
+        // Interpolate only where it could beat the peak so far: no phase can exceed the history's largest
+        // sample times the phases' largest sum of absolute taps.
+        if self.factor > 1 && h.iter().fold(0.0f64, |m, v| m.max(v.abs())) * self.tp_gain > self.true_peak {
+            for taps in &self.phases {
+                let mut v = 0.0;
+                for (t, hx) in taps.iter().zip(h.iter()) {
+                    v += t * hx;
+                }
+                if v.abs() > self.true_peak {
+                    self.true_peak = v.abs();
+                }
+            }
+        } else if x.abs() > self.true_peak {
+            self.true_peak = x.abs();
+        }
+    }
+
     /// The measurements of everything pushed so far.
-    pub fn finish(self) -> Mix {
+    pub fn finish(mut self) -> Mix {
+        // Flush the interpolator with silence so a peak in the last few samples is still found; the padding
+        // touches nothing else.
+        for c in 0..self.channels {
+            for _ in 0..TP_TAPS {
+                self.peak_step(c, 0.0);
+            }
+        }
         let lk = |ms: f64| -0.691 + 10.0 * libm::log10(ms);
         let blocks = windows(&self.subs, MOMENTARY_SUBS);
         let integrated = gated_mean(&blocks, RELATIVE_GATE).map(lk);
@@ -736,5 +753,17 @@ mod tests {
         assert!(levels[N_BANDS - 1].is_none());
         assert!(m.width().is_none());
         assert!(Meter::new(500, 2).is_none() && Meter::new(44100, 0).is_none());
+        // 5.0 and quad would need their layout to weight the surrounds; they are left unmeasured.
+        assert!(Meter::new(48000, 5).is_none() && Meter::new(48000, 4).is_none() && Meter::new(48000, 6).is_some());
+    }
+
+    #[test]
+    fn a_peak_in_the_last_samples_is_still_found() {
+        // Silence, then six samples of a full-scale 12 kHz sine 45 degrees off its peaks: samples reach 0.707,
+        // the wave about 1.0 between them.
+        let mut s = vec![0.0f32; 4800];
+        s.extend(sine(12000.0, 48000, 6.0 / 48000.0, 1.0, core::f64::consts::PI / 4.0));
+        let m = Mix::measure(&s, 48000, 1).unwrap();
+        assert!(m.true_peak.unwrap() > m.sample_peak.unwrap() + 1.0, "{:?} {:?}", m.true_peak, m.sample_peak);
     }
 }
