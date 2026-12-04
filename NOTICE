@@ -10,6 +10,30 @@ Fitted tables in src/consts.rs
     results and on HJDB from the Beat This! release (Zenodo record 13922116, CC BY 4.0): credit the datasets.
   Keep this notice with any copy of the engine you distribute.
 
+Chord model in src/models/chordmini.bin
+  The weights of ChordMini's ChordNet "2E1D" checkpoint (github.com/ptnghia-j/ChordMini), converted to half
+  floats; src/chordnet.rs is our own implementation of its forward pass. MIT License,
+  Copyright (c) 2026 ChordMini contributors:
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+    associated documentation files (the "Software"), to deal in the Software without restriction, including
+    without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+    following conditions:
+
+    The above copyright notice and this permission notice shall be included in all copies or substantial
+    portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+    LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+    EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+    IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+    THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+  Its authors trained it on pseudo-labels from the BTC chord model over unlabelled audio (FMA, DALI and MAESTRO),
+  then on a labelled set they don't distribute (Phan et al., arXiv 2602.19778). MAESTRO's audio is CC BY-NC-SA
+  4.0; the authors release the weights under MIT.
+
 Third-party crates
   symphonia (optional "decode" feature, on by default): MPL-2.0.
   rustfft: MIT OR Apache-2.0. libm: MIT OR Apache-2.0. miniz_oxide: MIT OR Zlib OR Apache-2.0.

@@ -118,7 +118,7 @@ const STAGES: [(&str, &str, &[&str], StageFn); 5] = [
     ("core", "0.9.0", &[], core::run),
     ("sections", "0.2.0", &["core"], sections::run),
     ("tags", "0.2.0", &["core", "sections"], tags::run),
-    ("suggestions", "0.5.0", &["core", "sections", "tags"], suggestions::run),
+    ("suggestions", "0.6.0", &["core", "sections", "tags"], suggestions::run),
     ("views", "0.2.0", &[], views::run),
 ];
 

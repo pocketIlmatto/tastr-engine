@@ -22,12 +22,16 @@
 //!   drums::MODEL_OPEN_HATS (where the open-hat lane comes from when there are model hits).
 //! - `drum_grid n= beats= downbeats= bpm= beats_per_bar= hits= [open_hats=]`: audio, beat times, downbeat
 //!   times, hits -> {lane: {pattern, velocity, detected}}
+//! - `chord_probs n= [features=0|1]`: mono audio at 22,050 Hz -> {probs: [[170 per frame]], frame_seconds}
+//!   (+ the model's input features), the chord model's frame probabilities (chordnet.rs)
+//! - `chords n= beats= sub= switch=`: audio, beat times -> {spans: [[first cell, cells, name or null]]}, the
+//!   chord model decoded onto `sub` cells per beat
 
 use crate::card::Card;
 use crate::features::{mel_frequencies, Matrix};
 use crate::json::Json;
 use crate::stages::{core, sections, suggestions, Ctx, HOP};
-use crate::{cqt, cues, music, spectral, SR};
+use crate::{chordnet, cqt, cues, music, spectral, SR};
 
 /// The bands of a 128-band log-mel spectrogram (Beat This!'s and the engine's own: 30 Hz to 11 kHz).
 fn log_mel_freqs(bands: usize) -> Vec<f64> {
@@ -100,6 +104,8 @@ pub fn call(line: &str, data: &[f64]) -> Result<Json, String> {
         }
         "lane_activations" => lane_activations(&mut a),
         "drum_grid" => drum_grid(&mut a),
+        "chord_probs" => chord_probs(&mut a),
+        "chords" => chords_op(&mut a),
         _ => Err(format!("unknown op {op}")),
     }
 }
@@ -310,4 +316,44 @@ fn drum_grid(a: &mut Args) -> Result<Json, String> {
     card.core.beat_times = beats;
     card.core.downbeat_times = downbeats;
     suggestions::drum_grid_json(&ctx, &card)
+}
+
+fn chord_probs(a: &mut Args) -> Result<Json, String> {
+    let y = a.take_f32(a.count("n")?)?;
+    let feat = chordnet::features(&y);
+    let probs = chordnet::frame_probs(&feat);
+    let rows = |v: &[f32], w: usize| {
+        Json::Arr(v.chunks_exact(w).map(|r| Json::from(r.iter().map(|&x| x as f64).collect::<Vec<f64>>())).collect())
+    };
+    let mut out =
+        Json::obj().with("probs", rows(&probs, chordnet::CLASSES)).with("frame_seconds", chordnet::frame_seconds());
+    if a.opt_count("features") == 1 {
+        out.set("features", rows(&feat, 144));
+    }
+    Ok(out)
+}
+
+fn chords_op(a: &mut Args) -> Result<Json, String> {
+    let y = a.take_f32(a.count("n")?)?;
+    let beats = a.take(a.count("beats")?)?.to_vec();
+    let sub = a.count("sub")?.max(1);
+    let switch = a.num("switch")? as f32;
+    let probs = chordnet::frame_probs(&chordnet::features(&y));
+    let cells = chordnet::beat_cells(&beats, y.len() as f64 / SR as f64, sub);
+    let spans = chordnet::decode(&probs, &cells, switch);
+    Ok(Json::obj().with(
+        "spans",
+        Json::Arr(
+            spans
+                .iter()
+                .map(|s| {
+                    Json::Arr(vec![
+                        Json::from(s.first as f64),
+                        Json::from(s.cells as f64),
+                        Json::from(chordnet::class_name(s.class)),
+                    ])
+                })
+                .collect(),
+        ),
+    ))
 }
