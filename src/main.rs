@@ -86,10 +86,15 @@ fn main() {
         }
         "card" => {
             let t0 = Instant::now();
-            let (y, mix) = tastr_engine::load_mixed(std::fs::read(arg(2)).expect("read file")).unwrap_or_else(|e| {
-                eprintln!("{}: {e}", arg(2));
-                std::process::exit(1)
-            });
+            // A .f32 file is mono samples at 22,050 Hz already, as before; the mix stage then measures those (no width).
+            let (y, mix) = if arg(2).ends_with(".f32") {
+                (read_f32(arg(2)), None)
+            } else {
+                tastr_engine::load_mixed(std::fs::read(arg(2)).expect("read file")).unwrap_or_else(|e| {
+                    eprintln!("{}: {e}", arg(2));
+                    std::process::exit(1)
+                })
+            };
             let t1 = Instant::now();
             let meter = args.get(4).map(|m| m.parse().expect("beats per bar"));
             let json =
