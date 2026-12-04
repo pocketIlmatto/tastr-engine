@@ -1,7 +1,8 @@
-//! The pipeline stages: core, sections, tags, suggestions and views, run in that order
+//! The pipeline stages: core, sections, tags, suggestions, views and mix, run in that order
 //! over one shared set of signals, each writing its part of the card.
 
 pub mod core;
+pub mod mix;
 pub mod sections;
 pub mod suggestions;
 pub mod tags;
@@ -45,6 +46,8 @@ pub struct Ctx {
     pub beats_per_bar: Option<i64>,
     /// `GridMode::Constant` lays the beats on one even grid for the whole track (core stage).
     pub grid_mode: crate::grid::GridMode,
+    /// The loudness and mix measurements from the decoded file (mix.rs); the mix stage measures `y` without them.
+    pub mix: Option<crate::mix::Mix>,
 }
 
 impl Ctx {
@@ -106,6 +109,7 @@ impl Ctx {
             model_open_hats: crate::drums::MODEL_OPEN_HATS,
             beats_per_bar,
             grid_mode: Default::default(),
+            mix: None,
             y,
         }
     }
@@ -114,12 +118,13 @@ impl Ctx {
 type StageFn = fn(&mut Ctx, &mut Card) -> Result<(), String>;
 
 /// The stages in run order: (name, version, required stages, run).
-const STAGES: [(&str, &str, &[&str], StageFn); 5] = [
+const STAGES: [(&str, &str, &[&str], StageFn); 6] = [
     ("core", "0.9.0", &[], core::run),
     ("sections", "0.2.0", &["core"], sections::run),
     ("tags", "0.2.0", &["core", "sections"], tags::run),
     ("suggestions", "0.5.0", &["core", "sections", "tags"], suggestions::run),
     ("views", "0.2.0", &[], views::run),
+    ("mix", "0.1.0", &[], mix::run),
 ];
 
 /// Every stage over the audio; a failing stage is recorded in card.errors and the stages that

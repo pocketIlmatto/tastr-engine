@@ -15,6 +15,7 @@ pub mod drums;
 pub mod features;
 pub mod grid;
 pub mod json;
+pub mod mix;
 pub mod music;
 pub mod np;
 pub mod resample;
@@ -37,11 +38,31 @@ pub fn load(bytes: Vec<u8>) -> Result<Vec<f32>, String> {
     resample::try_resample(&d.samples, d.sr, SR)
 }
 
+/// Mono audio at 22,050 Hz from file bytes, with the loudness and mix measurements taken from the file's own
+/// rate and channels (None if they changed part way through).
+#[cfg(feature = "decode")]
+pub fn load_mixed(bytes: Vec<u8>) -> Result<(Vec<f32>, Option<mix::Mix>), String> {
+    let d = decode::decode(bytes)?;
+    Ok((resample::try_resample(&d.samples, d.sr, SR)?, d.mix))
+}
+
 /// The whole card for the audio. `beats_per_bar` (3 or 4) sets
 /// the meter instead of detecting it. `drum_hits` are the optional drum model's hits (the server runs it).
 pub fn analyze(y: Vec<f32>, beats_per_bar: Option<i64>, drum_hits: Option<drums::ModelHits>) -> card::Card {
+    analyze_mixed(y, None, beats_per_bar, drum_hits)
+}
+
+/// As `analyze`, with the mix measurements `load_mixed` took from the file. Without them the mix stage measures
+/// the mono 22,050 Hz audio instead (no width, nothing above 11 kHz).
+pub fn analyze_mixed(
+    y: Vec<f32>,
+    mix: Option<mix::Mix>,
+    beats_per_bar: Option<i64>,
+    drum_hits: Option<drums::ModelHits>,
+) -> card::Card {
     let mut ctx = stages::Ctx::new(y, beats_per_bar);
     ctx.drum_hits = drum_hits;
+    ctx.mix = mix;
     stages::run(&mut ctx)
 }
 
@@ -184,8 +205,10 @@ pub mod ffi {
             let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
             CARD.with(|c| c.borrow_mut().clear());
             let parsed = unsafe { read_hits(hits, hits_n) };
-            match parsed.and_then(|h| load(bytes).map(|y| (y, h))) {
-                Ok((y, h)) => finish(card_json(y, meter(beats_per_bar), h)),
+            match parsed.and_then(|h| load_mixed(bytes).map(|y| (y, h))) {
+                Ok(((y, mix), h)) => {
+                    finish(analyze_mixed(y, mix, meter(beats_per_bar), h).to_json(json::Json::Null).to_string())
+                }
                 Err(e) => fail(e),
             }
         })

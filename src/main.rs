@@ -86,10 +86,14 @@ fn main() {
         }
         "card" => {
             let t0 = Instant::now();
-            let y = load(arg(2));
+            let (y, mix) = tastr_engine::load_mixed(std::fs::read(arg(2)).expect("read file")).unwrap_or_else(|e| {
+                eprintln!("{}: {e}", arg(2));
+                std::process::exit(1)
+            });
             let t1 = Instant::now();
             let meter = args.get(4).map(|m| m.parse().expect("beats per bar"));
-            let json = tastr_engine::card_json(y, meter, None);
+            let json =
+                tastr_engine::analyze_mixed(y, mix, meter, None).to_json(tastr_engine::json::Json::Null).to_string();
             let t2 = Instant::now();
             std::fs::write(arg(3), json + "\n").expect("write");
             println!("{{\"load\": {:.3}, \"card\": {:.3}}}", (t1 - t0).as_secs_f64(), (t2 - t1).as_secs_f64());
