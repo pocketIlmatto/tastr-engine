@@ -45,6 +45,11 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
     let sq: Vec<f32> = ctx.y.iter().map(|v| v * v).collect();
     let loud = 20.0f32 * libm::log10f((if n > 0 { mean_f32(&sq) } else { f32::NAN }).sqrt() + 1e-9);
     card.core.loudness_db = Some(round_dec(loud as f64, 2));
+    // A meter the caller set holds even when no tempo is found (silent or beatless audio).
+    if let Some(m @ (3 | 4)) = ctx.beats_per_bar {
+        card.core.beats_per_bar = m;
+        card.core.meter_set = true;
+    }
     if n == 0 || !ctx.y.iter().any(|v| v.abs() > 1e-4) {
         return Ok(());
     }
