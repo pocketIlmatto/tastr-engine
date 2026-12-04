@@ -100,7 +100,7 @@ and sections. `src/dj.rs` is the API for that (since 0.5.0); [README.md](../READ
 licence notes.
 
 - **Add it** from crates.io (`tastr-engine = "0.6"`), or as a git dependency pinned to a tag: `tastr-engine = { git =
-  "https://github.com/pocketIlmatto/tastr-engine", tag = "v0.6.2" }`.
+  "https://github.com/pocketIlmatto/tastr-engine", tag = "v0.7.0" }`.
   Callers that decode audio themselves (ffmpeg, a DAW) can add `default-features = false` to leave out the
   `decode` feature and Symphonia.
 - **Call it** with interleaved PCM at any rate and channel count, `dj::analyze_pcm(&samples, 44_100, 2,
