@@ -4,6 +4,7 @@
 
 pub mod bench;
 pub mod card;
+pub mod chordnet;
 pub mod consts;
 pub mod cqt;
 pub mod cues;

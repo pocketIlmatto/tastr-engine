@@ -416,7 +416,15 @@ which made fewer relative major/minor errors ([bench.md](bench.md), [engine-repo
 
 **Chord templates.** Same idea per bar: a chord is a set of pitch classes (C major = C, E, G), written as a
 12-number template, and the bar's mean chroma is matched to the closest template by cosine similarity
-(`music.match_chord`).
+(`music.match_chord`). The card's chords no longer use it: since suggestions stage 0.6.0 they come from a
+chord model (below).
+
+**Chord model.** ChordMini's ChordNet reads 108 frames (10 s) of log CQT at a time and guesses one of 170
+chords for every frame (93 ms): 12 roots times 14 qualities (major, minor, dim, aug, 6ths, 7ths, maj7, m7b5,
+sus2, sus4 and others), plus "no chord". One encoder attends across the frequency bins of each frame, another
+across time, and a decoder combines them. Tastr sums each half beat's frame log-probabilities and picks the
+chord path with **Viterbi** (the best path through the guesses when every chord change costs a fixed amount), so
+a chord can change on any half beat but one noisy frame doesn't make a new chord (`chordnet.rs`).
 
 **Camelot and scales** are musical, not signal-processing, terms; the in-app Glossary covers them.
 

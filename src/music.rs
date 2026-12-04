@@ -229,7 +229,12 @@ pub fn roman_numeral(root: i64, quality: &str, tonic: i64, scale: &str) -> Strin
 
 pub fn chord_scale(root: i64, quality: &str, tonic: i64, key_scale: &str) -> String {
     if mode_steps(key_scale).is_none() || degree_of(root, tonic, key_scale).is_none() {
-        return format!("{} {}", note_name(root), if quality == "maj" { "Mixolydian" } else { "Dorian" });
+        let mode = match quality {
+            "maj" => "Mixolydian",
+            "dim" => "Locrian", // the one mode with a diminished triad on its root
+            _ => "Dorian",
+        };
+        return format!("{} {}", note_name(root), mode);
     }
     let major = mode_steps("Major").unwrap();
     let idx = MODE_ROTATION.iter().position(|m| *m == key_scale).unwrap();
@@ -249,6 +254,12 @@ pub fn likely_correct(kind: &str, raw: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diminished_chords_get_a_scale_with_their_flat_fifth() {
+        assert_eq!(chord_scale(1, "dim", 0, "Major"), "C# Locrian"); // outside the key
+        assert_eq!(chord_scale(11, "dim", 0, "Major"), "B Locrian"); // vii in C major
+    }
 
     /// A key profile with these pitch classes above `tonic` sounding, the rest faint.
     fn profile(tonic: i64, weights: &[(i64, f64)]) -> [f64; 12] {

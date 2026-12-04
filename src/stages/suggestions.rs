@@ -6,8 +6,8 @@ use crate::card::{Card, Section, Suggestion};
 use crate::drums::{self, Drums};
 use crate::features::{power_to_db, Matrix};
 use crate::json::Json;
-use crate::music;
 use crate::np::{self, pairwise_sum, round_dec, round_half_even, round_int};
+use crate::{chordnet, music};
 
 const STEPS_PER_BEAT: usize = 4;
 const DRUM_RACK: [(&str, &str); 7] = [
@@ -24,7 +24,6 @@ const NO_BASS: f64 = 0.19952623149688797; // 10 ** -0.7
 const NO_BASS_SECTION: f64 = 0.1778279410038923; // 10 ** -0.75
 const BEAT_AGREE: f64 = 0.6;
 const BEAT_MIN_REPEATS: usize = 2;
-const CHORD_MIN_SCORE: f64 = 0.6;
 const CORE_LANES: [&str; 3] = ["kick", "snare", "hat"];
 
 type Pattern = &'static [(&'static str, &'static str)];
@@ -689,22 +688,97 @@ struct Harmony {
     chord_names: Vec<(String, String, String, String, usize)>,
     bar_chords: Vec<Option<String>>,
     lookup: Vec<(String, i64, &'static str)>,
+    track: Vec<BeatChord>,
 }
 
-fn harmony_summary(ctx: &Ctx, sf: &[Vec<i64>], tonic: i64, scale: &str) -> Option<Harmony> {
-    let chroma = &ctx.chroma;
-    let bars: Vec<music::Chord> = bar_slices(sf, chroma.cols)
-        .into_iter()
-        .map(|(a, b)| {
-            let b = b.min(chroma.cols);
-            let mut v = [0.0f64; 12];
-            for (r, x) in v.iter_mut().enumerate() {
-                *x = if a < b { np::mean_f32(&chroma.row(r)[a..b]) as f64 } else { f64::NAN };
+/// Cells per beat the chord model's path is decoded on (half beats: chords can change on the off-beat).
+const CHORD_CELLS_PER_BEAT: usize = 2;
+/// The cost per chord change in that path, in summed log probability (fit on GuitarSet comping takes).
+const CHORD_SWITCH: f32 = 5.0;
+
+/// One chord of the per-beat chord track: first beat (a beat index, in half beats), length in beats, class.
+struct BeatChord {
+    start: f64,
+    beats: f64,
+    class: usize,
+}
+
+/// The chord model's chords on the beat grid, and per bar (each downbeat to the next) the chord that fills most
+/// of the bar, as a triad-family chord (music::Chord, quality "maj", "min" or "dim"; root None for no chord).
+fn model_chords(ctx: &Ctx, card: &Card) -> (Vec<BeatChord>, Vec<music::Chord>) {
+    let beats = &card.core.beat_times;
+    let duration = ctx.y.len() as f64 / ctx.sr;
+    let cells = chordnet::beat_cells(beats, duration, CHORD_CELLS_PER_BEAT);
+    let probs = chordnet::frame_probs(&chordnet::features(&ctx.y));
+    let spans = chordnet::decode(&probs, &cells, CHORD_SWITCH);
+    let per = CHORD_CELLS_PER_BEAT as f64;
+    let track = spans
+        .iter()
+        .map(|s| BeatChord { start: s.first as f64 / per, beats: s.cells as f64 / per, class: s.class })
+        .collect();
+    let mut cell_class = vec![chordnet::NO_CHORD; cells.len()];
+    for s in &spans {
+        for c in &mut cell_class[s.first..s.first + s.cells] {
+            *c = s.class;
+        }
+    }
+    let bars = card
+        .core
+        .downbeat_times
+        .windows(2)
+        .map(|w| {
+            // Seconds of the bar under each triad-family chord (by root and family), first seen first on ties.
+            let mut tally: Vec<(Option<(i64, &'static str)>, f64)> = Vec::new();
+            for (&(s, e), &class) in cells.iter().zip(&cell_class) {
+                let overlap = e.min(w[1]) - s.max(w[0]);
+                if overlap <= 0.0 {
+                    continue;
+                }
+                let key = chordnet::class_parts(class).map(|(r, q)| (r, chordnet::family(q)));
+                match tally.iter_mut().find(|t| t.0 == key) {
+                    Some(t) => t.1 += overlap,
+                    None => tally.push((key, overlap)),
+                }
             }
-            music::match_chord(&v)
+            let best = tally.iter().fold(None, |b: Option<&(Option<(i64, &str)>, f64)>, t| match b {
+                Some(b) if b.1 >= t.1 => Some(b),
+                _ => Some(t),
+            });
+            match best.and_then(|b| b.0) {
+                Some((root, fam)) => music::Chord {
+                    name: format!(
+                        "{}{}",
+                        music::note_name(root),
+                        match fam {
+                            "min" => "m",
+                            "dim" => "dim",
+                            _ => "",
+                        }
+                    ),
+                    root: Some(root),
+                    quality: Some(fam),
+                    score: 1.0,
+                },
+                None => music::Chord { name: "N".into(), root: None, quality: None, score: 0.0 },
+            }
         })
         .collect();
-    let ok = |c: &music::Chord| c.score >= CHORD_MIN_SCORE && c.root.is_some();
+    (track, bars)
+}
+
+/// music.roman_numeral, with a degree sign for diminished chords.
+fn roman_of(root: i64, quality: &str, tonic: i64, scale: &str) -> String {
+    let r = music::roman_numeral(root, quality, tonic, scale);
+    if quality == "dim" {
+        r + "°"
+    } else {
+        r
+    }
+}
+
+fn harmony_summary(ctx: &Ctx, card: &Card, tonic: i64, scale: &str) -> Option<Harmony> {
+    let (track, bars) = model_chords(ctx, card);
+    let ok = |c: &music::Chord| c.root.is_some();
     let confident: Vec<&music::Chord> = bars.iter().filter(|c| ok(c)).collect();
     if confident.is_empty() {
         return None;
@@ -729,7 +803,7 @@ fn harmony_summary(ctx: &Ctx, sf: &[Vec<i64>], tonic: i64, scale: &str) -> Optio
     let mut chord_names = Vec::new();
     for (name, count) in counts_desc(&conf_names).into_iter().take(6) {
         let (_, root, quality) = find(&name).unwrap();
-        let roman = music::roman_numeral(root, quality, tonic, scale);
+        let roman = roman_of(root, quality, tonic, scale);
         let cs = music::chord_scale(root, quality, tonic, scale);
         chords.push(
             Json::obj()
@@ -743,11 +817,11 @@ fn harmony_summary(ctx: &Ctx, sf: &[Vec<i64>], tonic: i64, scale: &str) -> Optio
     let roman = progression
         .iter()
         .map(|n| match find(n) {
-            Some((_, root, q)) => music::roman_numeral(root, q, tonic, scale),
+            Some((_, root, q)) => roman_of(root, q, tonic, scale),
             None => "?".into(),
         })
         .collect();
-    Some(Harmony { progression, roman, chords, chord_names, bar_chords, lookup })
+    Some(Harmony { progression, roman, chords, chord_names, bar_chords, lookup, track })
 }
 
 fn section_loop(seq: &[Option<String>]) -> Vec<Option<String>> {
@@ -787,7 +861,7 @@ fn section_harmony(h: &Harmony, secs: &[SecMeta], tonic: i64, scale: &str) -> Ve
             .map(|n| {
                 n.as_ref().map(|n| {
                     let (_, root, q) = h.lookup.iter().find(|(m, _, _)| m == n).unwrap();
-                    music::roman_numeral(*root, q, tonic, scale)
+                    roman_of(*root, q, tonic, scale)
                 })
             })
             .collect();
@@ -1203,7 +1277,7 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
         grid = drum_grid(ctx, card, &drums, &sf)?;
         bass = bass_summary(ctx, &sf, tonic, scale);
         if let Some(t) = tonic {
-            harm = harmony_summary(ctx, &sf, t, scale);
+            harm = harmony_summary(ctx, card, t, scale);
         }
     }
     let secs: Vec<SecMeta> = card
@@ -1268,7 +1342,22 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
                 .with("progression", strs(&h.progression))
                 .with("roman", strs(&h.roman))
                 .with("chords", Json::Arr(h.chords.clone()))
-                .with("bar_chords", opt_strs(&h.bar_chords)),
+                .with("bar_chords", opt_strs(&h.bar_chords))
+                .with(
+                    "beat_chords",
+                    Json::Arr(
+                        h.track
+                            .iter()
+                            .map(|c| {
+                                Json::Arr(vec![
+                                    Json::from(c.start),
+                                    Json::from(c.beats),
+                                    Json::from(chordnet::class_name(c.class)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
         );
     }
     card.suggestions = suggest(card, &grid, model, bass.as_ref(), harm.as_ref(), &by_section, &sec_bass, &sec_harm);

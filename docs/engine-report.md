@@ -23,6 +23,7 @@ the Brier score.
 | Drums | tom onset F | 0.013 | 0.369 | MDB Drums, real mixes (optional model) |
 | Sections | boundary F within 3 s | 0.477 | 0.577 | Harmonix Set, 912 songs |
 | Danceability | AUC vs listeners' "danceable" | 0.702 | 0.815 | MTG-Jamendo, 510 tracks |
+| Chords | right major/minor chord, by time | 0.554 | 0.760 | GuitarSet, 40 comping takes (per beat; 0.676 per bar) |
 
 ## Key
 
@@ -304,6 +305,42 @@ card takes about 1% longer.
 MTG-Jamendo). A guitar strum is as sharp in the percussive part as a drum hit, so attack may read high on
 strummed acoustic music. Pitch stability follows the strongest peak, so in a full mix it also drops when the
 loudest instrument changes, not only when a note bends.
+
+## Chords
+
+Suggestions 0.6.0 replaces the per-bar chord templates (mean chroma of the bar against 24 major and minor triads)
+with ChordMini's chord model (MIT, 2.3 M parameters), decoded onto half beats of the card's beat grid with Viterbi
+and a cost of 5 (summed log probability) per change. The per-bar chords, the progression and the Roman numerals
+are the model's chords reduced to a major, minor or diminished triad per bar; the full chords, with 7ths and
+sus, are the new `beat_chords`.
+
+| Chords (duration-weighted, mir_eval) | major/minor | with 7ths | segmentation |
+|---|---|---|---|
+| templates, one per bar (0.5.0) | 0.554 | 0.447 | 0.679 |
+| model, one per bar (0.6.0 `bar_chords`) | 0.676 | 0.483 | 0.659 |
+| model, per half beat (0.6.0 `beat_chords`) | 0.760 | 0.695 | 0.823 |
+
+- **Dataset:** 40 of GuitarSet's 180 comping takes (every 4th by name, so all players and the five styles; solo
+  acoustic guitar, CC BY 4.0), scored against the chords the players actually played. GuitarSet is not in the
+  model's training data as its authors describe it. The model has never seen Tastr's own tracks either: dance
+  music with few chord changes may score differently, and no dance-music set with chord labels and audio exists.
+- **Resolution alone doesn't help templates.** The same template matcher run per beat scored 0.582 against 0.628
+  per bar (our Python copy of it, on the same takes): one beat of chroma is too little to tell a chord from its
+  neighbours. It took the model to make per-beat chords better than per-bar ones.
+- **Decoding:** per half beat with a change cost of 5 scored best of cells per beat or half beat and costs 0, 1,
+  3 and 5 (0.70 to 0.74 major/minor in that sweep); smoothing the raw frames instead of decoding on the grid did
+  about as well, but the beat grid is what the card needs. Averaging half-overlapping windows instead of
+  side-by-side ones adds 1.6 points and doubles the model's time.
+- **Synthetic check:** on 30 made-up tracks with chords per bar, per half bar or per beat (7ths, sus, dim), per-bar
+  chords score 0.72 because most tracks change faster than once a bar; the per-beat chords score 0.96.
+- **Speed and size:** about 0.6 s per minute of audio natively (a 3.9-minute track went from 5.6 s to 8.0 s), 10.1
+  to 13.0 s in WebAssembly under Node; the WebAssembly file grows from 2.6 MB to 7.3 MB. Half-float weights give
+  the same chords as full floats; the Rust forward pass matches the reference PyTorch model within 0.0007 in
+  every frame's probabilities, with the same top chord in every frame tested.
+
+**Still open:** a chord bench in the app, on Modal, so later changes are scored the same way; chords
+labelled in Tastr's own library as a second test set; key detection could use the chord track (the template chords didn't help
+in November, [bench.md](bench.md)).
 
 ## Catalog lookups
 

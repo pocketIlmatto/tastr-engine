@@ -6,6 +6,15 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
 
 ## Unreleased
 
+- Chords come from a chord model now, and change per beat instead of per bar. The suggestions stage runs
+  ChordMini's ChordNet (MIT, 2.3 M parameters, stored as half floats in `src/models/chordmini.bin`, about 4.6 MB)
+  over the track's CQT and decodes its frame guesses onto half beats of the card's beat grid. The harmony extras
+  gain `beat_chords`: `[first beat, length in beats, chord]` per chord, on half-beat steps, with 7ths, 6ths, sus2,
+  sus4, dim, half-diminished and aug (`null` where there is no chord). `bar_chords`, the progression, the Roman
+  numerals and the section progressions now come from the same chords, reduced to major, minor or diminished
+  triads per bar. On 40 GuitarSet comping takes, chords are right (major/minor) 68% of the time per bar, up from
+  55%, and 76% with the per-beat chords; 70% with 7ths counted. A card takes about 40% longer natively and 30%
+  longer in WebAssembly, and the WebAssembly file grows from 2.6 MB to 7.3 MB. Suggestions stage 0.6.0.
 - Cards carry loudness and mix measurements in `extras["mix"]`, from a new `mix` stage (0.1.0) that reads the
   file at its own rate and channels: integrated loudness in LUFS, loudness range and true peak (ITU-R BS.1770-4,
   EBU R128), peak to loudness ratio, the long-term third-octave spectrum over the loud parts with its tilt and a

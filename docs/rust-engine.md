@@ -54,6 +54,8 @@ engine-rs/
   src/drums.rs       the drum lanes: semi-adaptive NMF, unmixing, kick/tom, snare/clap/perc and closed/open
                      hat; with the optional ADTOF drum model, the hits the server hands in (set_model)
   src/music.rs       key model, confidence calibration, modes, chord matching, roman numerals
+  src/chordnet.rs    the chord model (ChordMini's ChordNet, weights in src/models/chordmini.bin as half floats):
+                     its CQT input, the forward pass in fixed-order f32, and Viterbi decoding onto beat cells
   src/card.rs        the card, written as the same JSON as TrackCard.to_dict(); src/json.rs is its writer
   src/consts.rs      the key model's weights and the calibration tables, the only copy; written by
                      tastr.engine.bench.train_key and calibrate (bench/consts_rs.py)
