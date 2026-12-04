@@ -15,6 +15,14 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
   triads per bar. On 40 GuitarSet comping takes, chords are right (major/minor) 68% of the time per bar, up from
   55%, and 76% with the per-beat chords; 70% with 7ths counted. A card takes about 40% longer natively and 30%
   longer in WebAssembly, and the WebAssembly file grows from 2.6 MB to 7.3 MB. Suggestions stage 0.6.0.
+- Cards carry loudness and mix measurements in `extras["mix"]`, from a new `mix` stage (0.1.0) that reads the
+  file at its own rate and channels: integrated loudness in LUFS, loudness range and true peak (ITU-R BS.1770-4,
+  EBU R128), peak to loudness ratio, the long-term third-octave spectrum over the loud parts with its tilt and a
+  four-region balance against a reference tilt, stereo width per region, left-right correlation and short notes
+  ("Bass heavy by 3.1 dB", "Lows are wide"). [docs/audio-terms.md](docs/audio-terms.md#loudness-and-mix). The
+  new `load_mixed` and `analyze_mixed` pass the measurements from the decoder to the card; `load`, `analyze` and
+  `card_json` are unchanged, and a card from them measures the mono 22,050 Hz audio instead. Decoding takes about
+  0.2 s longer per minute of stereo audio. Nothing else in a card changes.
 - Damaged or hostile files no longer stop the program that runs the engine. An MP4 box whose 64-bit size ran past
   the end of the file could make the decoder panic, and a WAV header that declared a sample rate of billions of Hz
   made the resampler ask for over 100 GB; both are now errors like any file that can't be decoded.

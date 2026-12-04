@@ -97,6 +97,49 @@ computes RMS per frame (next section) with `librosa.feature.rms` and converts it
 10th percentile of frame RMS in dB) and one row of the section features. The lower half of the figure in
 §3 is RMS.
 
+### Loudness and mix
+
+The `mix` stage (`src/mix.rs`) measures the file as decoded, at its own sample rate and with its own channels,
+before it is mixed to mono and resampled. Its numbers go in the card's `extras["mix"]`:
+
+- **LUFS** (`lufs`): integrated loudness per ITU-R BS.1770-4 and EBU R128. Each channel goes through the
+  **K-weighting** (a high shelf of about +4 dB above 1.5 kHz, then a high-pass at about 38 Hz, roughly how loud
+  frequencies sound), its mean square is taken over 400 ms blocks that overlap by 75%, and the channels are added
+  (weight 1 for the front channels, 1.41 for surrounds, 0 for the LFE). Only mono, stereo and 5.1 files are
+  measured this way; other channel counts (5.0, quad, 7.1) would need their layout to weight the channels, so they
+  fall back to the mono measurement described below the list. Blocks below -70 LUFS are dropped, then
+  blocks more than 10 LU below the loudness of the rest, and what is left is averaged. Streaming services
+  normalise to about -14 LUFS; club masters often sit around -6 to -9. The filters are made from their analogue
+  prototypes for any rate, and give the coefficients printed in the standard at 48 kHz (tested).
+- **Loudness range** (`lra`, EBU Tech 3342): the spread of the 3 s short-term loudness, 95th minus 10th
+  percentile, after a -70 LUFS gate and a gate 20 LU below the gated mean. Small for a steady, compressed track,
+  large for one with quiet and loud parts.
+- **True peak** (`true_peak_dbtp`): the highest point of the wave between the samples, found by oversampling to
+  at least 176.4 kHz (4x at 44.1 or 48 kHz) with a 12-taps-per-phase windowed-sinc interpolator (BS.1770-4
+  Annex 2). It can be above the highest sample (`sample_peak_dbfs`), and above 0 dBTP a master may clip once it
+  is encoded to MP3 or AAC; EBU R128 asks for -1 dBTP at most.
+- **Peak to loudness ratio** (`plr_db`): true peak minus LUFS, a crest factor: below about 8 dB the master is
+  heavily limited ("squashed"), above about 14 it keeps open dynamics.
+- **Tonal balance**: the long-term spectrum in 29 third-octave bands (IEC 61260 centres, 25 Hz to 16 kHz), from
+  Hann-windowed FFT frames of about 0.19 s, counting only the frames that pass the integrated loudness's gates
+  (the loud parts). `bands_db` is each band's level against the total, `tilt_db_per_octave` the fitted slope
+  from 63 Hz to 10 kHz, and `balance_db` the mean level of four regions (low below 150 Hz, low_mid to 1.5 kHz,
+  high_mid to 6 kHz, high above) against a reference line falling 1.5 dB per octave, placed so the fitted bands
+  average zero against it. A region 2 dB or more off the line gets a note ("Bass heavy by 3.1 dB"). The reference
+  is provisional: it should be refitted from a set of finished masters, and the notes read as "against this
+  reference", not as a verdict.
+- **Stereo width** (`width`): per region, the side's share of the power, side / (mid + side) with mid
+  (L+R)/2 and side (L-R)/2: 0 is mono, about 0.5 unrelated left and right, 1 all side (out of phase). Wide lows
+  (above 0.2) get a note, since they thin out when played in mono. `correlation` is (mid - side) / (mid + side)
+  over the loud frames: 1 for mono, 0 for unrelated channels, negative when partly out of phase. Both are null for
+  mono files.
+- **Notes** (`notes`): the plain-language lines built from the above.
+
+Audio that reaches the engine already decoded (`tastr_card_f32`, the server's path for Opus) has no channels or
+original rate left, so the stage measures the mono 22,050 Hz audio instead: `channels` is 1, width and
+correlation are null and the bands above 11 kHz are missing. An M4A's priming, which the edit list trims from
+the mono audio, is still in what the meter saw (a few milliseconds of near silence).
+
 ## 3. Frames, hops and windows
 
 Almost every measurement works on short slices of audio instead of the whole file, because music changes from
@@ -434,6 +477,10 @@ breakdown...) come from relative energy, as the Glossary describes.
 | Resampling | Changing the sample rate, filtering first | librosa/soxr; `src/resample.rs` |
 | dB / dBFS | Log level scale; dBFS relative to full scale | loudness, energy, envelopes |
 | RMS | Square root of the mean squared sample: average level | `signals.rms`, energy chart |
+| LUFS / LU | K-weighted, gated loudness (BS.1770) / a difference of it | `extras.mix.lufs`, `lra` |
+| True peak (dBTP) | The wave's highest point between samples | `extras.mix.true_peak_dbtp` |
+| Third octave | A band a third of an octave wide (29 from 25 Hz to 16 kHz) | `extras.mix.bands_db`, balance |
+| Mid / side | (L+R)/2 and (L-R)/2: the centre and the stereo difference | `extras.mix.width` |
 | Frame / hop | Analysis slice / step between slices | 2048 / 512 samples, ≈43 frames/s |
 | Window (Hann) | Taper applied to each frame | librosa default |
 | FFT / STFT | Frequencies of one frame / of every frame | `n_fft` 2048 |
@@ -465,6 +512,12 @@ breakdown...) come from relative energy, as the Glossary describes.
 | ADT | Drum transcription | NMF classifier; optional ADTOF |
 
 ## 12. Sources and further reading
+
+**Loudness**
+
+- ITU-R [BS.1770-4](https://www.itu.int/rec/R-REC-BS.1770), algorithms to measure audio programme loudness and
+  true-peak audio level; EBU [R 128](https://tech.ebu.ch/publications/r128) and Tech 3341 (meters) and 3342
+  (loudness range).
 
 **Start here (best for engineers new to audio)**
 
