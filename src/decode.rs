@@ -1,4 +1,5 @@
 //! Audio bytes in, mono f32 at the file's own rate out (symphonia), averaged over channels like librosa.to_mono.
+//! On the way, the loudness and mix meter (mix.rs) measures the audio at its own rate and channels.
 
 use std::io::Cursor;
 
@@ -12,6 +13,8 @@ use symphonia::core::meta::MetadataOptions;
 pub struct Decoded {
     pub samples: Vec<f32>,
     pub sr: u32,
+    /// The loudness and mix measurements; None if the rate or channel count changed part way through.
+    pub mix: Option<crate::mix::Mix>,
 }
 
 pub fn decode(bytes: Vec<u8>) -> Result<Decoded, String> {
@@ -59,7 +62,7 @@ fn decode_from(bytes: Vec<u8>) -> Result<Decoded, String> {
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(true))
         .map_err(|e| format!("unsupported codec: {e}"))?;
-    let (mut samples, sr) = decode_mono(format.as_mut(), decoder.as_mut(), track_id, sr)?;
+    let (mut samples, sr, mix) = decode_mono(format.as_mut(), decoder.as_mut(), track_id, sr)?;
     if sr == 0 || samples.is_empty() {
         return Err("no audio decoded".into());
     }
@@ -67,18 +70,21 @@ fn decode_from(bytes: Vec<u8>) -> Result<Decoded, String> {
     if let Some(e) = edit {
         samples = e.apply(samples, sr);
     }
-    Ok(Decoded { samples, sr })
+    Ok(Decoded { samples, sr, mix })
 }
 
-/// Every packet of the track, decoded and mixed to mono: (samples, sample rate, which starts as `sr`).
+/// Every packet of the track, decoded and mixed to mono: (samples, sample rate, which starts as `sr`, the mix
+/// measurements). The meter sees the packets as decoded, before the M4A edit list trims the priming.
 fn decode_mono(
     format: &mut dyn FormatReader,
     decoder: &mut dyn AudioDecoder,
     track_id: u32,
     mut sr: u32,
-) -> Result<(Vec<f32>, u32), String> {
+) -> Result<(Vec<f32>, u32, Option<crate::mix::Mix>), String> {
     let mut samples = Vec::new();
     let mut buf: Vec<f32> = Vec::new();
+    let mut meter: Option<crate::mix::Meter> = None;
+    let mut metering = true;
     loop {
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
@@ -101,9 +107,25 @@ fn decode_mono(
             continue;
         }
         audio.copy_to_vec_interleaved(&mut buf);
+        if metering {
+            match &mut meter {
+                Some(m) if m.sample_rate() == sr && m.channels() == channels => m.push(&buf),
+                Some(_) => {
+                    meter = None;
+                    metering = false;
+                }
+                None => {
+                    meter = crate::mix::Meter::new(sr, channels);
+                    match &mut meter {
+                        Some(m) => m.push(&buf),
+                        None => metering = false,
+                    }
+                }
+            }
+        }
         push_mono(&mut samples, &buf, channels);
     }
-    Ok((samples, sr))
+    Ok((samples, sr, meter.map(|m| m.finish())))
 }
 
 /// Append interleaved frames as mono: np.mean over channels in float32, a left-to-right sum, then one division.

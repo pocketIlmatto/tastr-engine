@@ -38,6 +38,8 @@ engine-rs/
                      the M4A edit list honoured (symphonia ignores it), and MP3s whose ID3v2 tag has a
                      compressed frame read past the tag (symphonia 0.5 refused them; 8 of FMA Keys' 695)
   src/resample.rs    our own rational-ratio Kaiser-sinc resampler, shaped like soxr HQ
+  src/mix.rs         loudness (LUFS, loudness range, true peak) and mix measurements (third-octave balance,
+                     stereo width) from the decoded file at its own rate and channels, fed packet by packet
   src/spectral.rs    STFT, inverse STFT and HPSS, step by step as librosa 1.0 does them
   src/features.rs    mel filter banks, power_to_db, MFCC, RMS, onset strength, spectral centroid, the kick- and
                      air-band flux, log mel, the drum lanes' band envelopes (Butterworth + sosfiltfilt), and
@@ -47,7 +49,7 @@ engine-rs/
   src/rhythm.rs      the onset tempogram, librosa's tempo estimate, its dynamic-programming beat tracker and
                      onset peak picking
   src/segment.rs     librosa.segment.agglomerative: Ward clustering where only neighbouring bars may merge
-  src/stages/        the card stages, one file each: core, sections, tags, suggestions, views; mod.rs holds
+  src/stages/        the card stages, one file each: core, sections, tags, suggestions, views, mix; mod.rs holds
                      the shared signals (Ctx) and runs the stages in order
   src/drums.rs       the drum lanes: semi-adaptive NMF, unmixing, kick/tom, snare/clap/perc and closed/open
                      hat; with the optional ADTOF drum model, the hits the server hands in (set_model)
