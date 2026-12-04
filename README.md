@@ -24,7 +24,7 @@ newer.
 ```rust
 use tastr_engine::dj::{analyze_pcm, DjOptions};
 
-// Interleaved f32 PCM in -1..1, any sample rate and channel count.
+// Interleaved f32 PCM in -1..1, any channel count, at 1 kHz to 768 kHz.
 let r = analyze_pcm(&samples, 44_100, 2, &DjOptions::default())?;
 println!("{:?} BPM ({:?} likely right)", r.bpm, r.bpm_likely_correct);
 if let Some(k) = &r.key {

@@ -29,8 +29,12 @@ separate repository and pins one commit of this one. Only engine code, its docs 
 - The native and WebAssembly builds must give the same results ([docs/rust-engine.md](docs/rust-engine.md)).
 - The fitted constants in `src/consts.rs` are written by the app's fitting scripts, never by hand. A change to
   them comes with the scores that justify it in [docs/engine-report.md](docs/engine-report.md).
-- A change people would notice in results bumps the stage's version (`src/stages/mod.rs`) and, for the library
-  API, the crate version. The API in `src/dj.rs` may break only on a 0.x minor version.
+- A change people would notice in results bumps the stage's version (`src/stages/mod.rs`) in the same pull
+  request, and adds its lines under `## Unreleased` in `CHANGELOG.md`. Leave the crate version alone: it moves
+  only in a release pull request ([docs/ci.md](docs/ci.md#when-to-release)). The API in `src/dj.rs` may break only
+  on a 0.x minor version.
+- If a fix meets the security release bar in [docs/ci.md](docs/ci.md#when-to-release), say so in its pull request
+  so the owner can release it quickly.
 - Licences: the code is MIT, the fitted key weights are CC BY-SA 4.0 and Symphonia is MPL-2.0
   ([NOTICE](NOTICE)). Don't add code, data or a dependency under terms that don't fit, and update NOTICE when
   you add one with terms of its own. No audio files or datasets in the repository.

@@ -20,6 +20,21 @@ The Tastr app has more tests of the engine (whole cards compared with stored one
 the app when it moves to a newer commit of this repository, so a change here that passes can still be sent back
 from there.
 
+## Fuzzing
+
+`fuzz.yml` runs the fuzz target in `fuzz/` (cargo-fuzz, nightly Rust) for three minutes: on pull requests that
+change the decoder, the resampler, the C interface or the fuzz target, every Monday, and on **Run workflow**. The
+target feeds random bytes to `load` (decode, then resample), which may refuse them but must not panic, abort or
+make a huge allocation. A failing input is kept as the run's `fuzz-crash` artifact. It isn't a required check.
+
+Run it locally with:
+
+```sh
+rustup toolchain install nightly --profile minimal
+cargo install cargo-fuzz --locked
+cargo +nightly fuzz run decode -- -max_total_time=180 -max_len=4096
+```
+
 ## Codex code reviews
 
 OpenAI Codex reviews each pull request as an advisory second reviewer, following the guidelines in
@@ -65,12 +80,33 @@ check that this repository's release workflow built it, and from which commit:
 gh attestation verify tastr-engine-0.6.2-linux-x86_64.tar.gz --repo pocketIlmatto/tastr-engine
 ```
 
+### When to release
+
+Changes collect on `main` and go out together, so the app and crates.io users aren't asked to take a new version
+after every merge.
+
+- **Each pull request** adds its lines under `## Unreleased` in `CHANGELOG.md` and leaves `version` in
+  `Cargo.toml` alone. Stage versions (`src/stages/mod.rs`) still move in the pull request that changes results.
+- **Regular releases** happen when the owner decides: about once a month while there are unreleased changes, or
+  sooner when something waiting on `main` is wanted in the app. A month with nothing user-facing has no release.
+- **Security releases** go out within two days of the fix merging, as a patch version with whatever is on `main`.
+  A fix gets one when it is:
+  - a memory-safety bug (out-of-bounds access or similar in `unsafe` code, including the C interface);
+  - a high or critical advisory (RustSec or a GitHub security alert) in a dependency the engine's builds use; or
+  - input that can take down or exhaust a shared service that runs the engine (more than failing its own
+    analysis).
+
+  A crash or refusal that only fails the analysis of the file that caused it is a regular fix. The pull request
+  says "Security release: yes" and why, and the owner still starts the release.
+- **Between releases** a program that pins the engine can pin a commit on `main` to get a fix early; the app then
+  builds the engine from source instead of downloading the release files.
+
 ### Making a release
 
 A crates.io version can't be replaced, only yanked, so a version publishes once, and only with the owner's OK.
 
-1. In a pull request, bump `version` in `Cargo.toml` and add a `## <version>` section to `CHANGELOG.md`. That
-   section becomes the release notes.
+1. In a pull request, bump `version` in `Cargo.toml` and rename `## Unreleased` in `CHANGELOG.md` to
+   `## <version>`. That section becomes the release notes.
 2. After it merges, start the release either way:
    - **Actions > release > Run workflow** on `main` with the version (`0.6.2`). The workflow makes the tag itself,
      so nobody needs to push one.
