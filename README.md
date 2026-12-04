@@ -12,9 +12,9 @@ version can break it:
 
 ```toml
 [dependencies]
-tastr-engine = "0.6"
+tastr-engine = "0.7"
 # If you decode audio yourself (ffmpeg, a DAW), leave out the built-in decoder:
-# tastr-engine = { version = "0.6", default-features = false }
+# tastr-engine = { version = "0.7", default-features = false }
 ```
 
 Each release is also a tag `v<version>` in this repository, so a git dependency pinned to one works too:
