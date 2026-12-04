@@ -1,9 +1,10 @@
 # Changelog
 
 Each release's notes are its section here: the release workflow refuses a version without one
-([docs/ci.md](docs/ci.md#release)). Add the section in the pull request that bumps `version` in `Cargo.toml`.
+([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
+renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
-## 0.6.3
+## Unreleased
 
 - Damaged or hostile files no longer stop the program that runs the engine. An MP4 box whose 64-bit size ran past
   the end of the file could make the decoder panic, and a WAV header that declared a sample rate of billions of Hz
