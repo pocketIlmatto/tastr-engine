@@ -4,6 +4,11 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
+## Unreleased
+
+- The `card` command takes a raw `.f32` file (mono samples at 22,050 Hz) again, as `load` and the other commands do;
+  0.7.0 read every input as an audio file. Cards are unchanged.
+
 ## 0.7.0
 
 - A meter the caller sets (`DjOptions::with_beats_per_bar`, or `beats_per_bar` in `analyze` and the C interface)
