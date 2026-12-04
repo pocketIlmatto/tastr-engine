@@ -6,6 +6,9 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
 
 ## Unreleased
 
+- A meter the caller sets (`DjOptions::with_beats_per_bar`, or `beats_per_bar` in `analyze` and the C interface)
+  now holds for silent or beatless audio too. Before, the card and the DJ result fell back to 4 beats per bar with
+  `meter_set: false` whenever no tempo was found. Core stage 0.9.1.
 - Chords come from a chord model now, and change per beat instead of per bar. The suggestions stage runs
   ChordMini's ChordNet (MIT, 2.3 M parameters, stored as half floats in `src/models/chordmini.bin`, about 4.6 MB)
   over the track's CQT and decodes its frame guesses onto half beats of the card's beat grid. The harmony extras

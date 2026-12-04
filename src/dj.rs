@@ -353,6 +353,22 @@ mod tests {
     }
 
     #[test]
+    fn meter_option_holds_without_a_tempo() {
+        // Silence, and a steady tone with no beat: no tempo is found, but a meter the caller set is kept.
+        let silent = vec![0.0f32; 44_100 * 5];
+        let tone: Vec<f32> =
+            (0..44_100 * 5).map(|i| 0.3 * (i as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin()).collect();
+        for y in [&silent, &tone] {
+            for m in [3, 4] {
+                let r = analyze_pcm(y, 44_100, 1, &DjOptions::default().with_beats_per_bar(m)).unwrap();
+                assert_eq!((r.beats_per_bar, r.meter_set), (m, true));
+            }
+            let r = analyze_pcm(y, 44_100, 1, &DjOptions::default()).unwrap();
+            assert_eq!((r.beats_per_bar, r.meter_set), (4, false));
+        }
+    }
+
+    #[test]
     fn silence_has_no_tempo_or_key() {
         let r = analyze_pcm(&vec![0.0; 44_100 * 12], 44_100, 1, &DjOptions::default()).unwrap();
         assert_eq!(r.bpm, None);
