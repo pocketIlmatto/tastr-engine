@@ -4,7 +4,7 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
-## Unreleased
+## 0.7.0
 
 - A meter the caller sets (`DjOptions::with_beats_per_bar`, or `beats_per_bar` in `analyze` and the C interface)
   now holds for silent or beatless audio too. Before, the card and the DJ result fell back to 4 beats per bar with
