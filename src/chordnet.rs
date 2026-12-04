@@ -107,7 +107,7 @@ impl Blob {
             let ndim = u(1)[0] as usize;
             let shape: Vec<usize> = (0..ndim).map(|_| u32::from_le_bytes(u(4).try_into().unwrap()) as usize).collect();
             let n: usize = shape.iter().product();
-            let data = u(2 * n).chunks_exact(2).map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect();
+            let data = u(2 * n).as_chunks::<2>().0.iter().map(|c| f16_to_f32(u16::from_le_bytes(*c))).collect();
             tensors.push((name, shape, data));
         }
         Blob { tensors }
@@ -388,7 +388,7 @@ impl Model {
     pub fn window_logits(&self, x: &[f32]) -> Vec<f32> {
         // Frequency encoder: each frame is a sequence of GROUPS tokens.
         let xf: Vec<f32> =
-            x.chunks_exact(BINS).flat_map(|f| f.iter().zip(self.pe_f.iter()).map(|(a, p)| a + p)).collect();
+            x.as_chunks::<BINS>().0.iter().flat_map(|f| f.iter().zip(self.pe_f.iter()).map(|(a, p)| a + p)).collect();
         let y1 = self.enc_f.apply(xf, SEQ, GROUPS);
         // Time encoder: the window is one sequence of SEQ frames.
         let xt: Vec<f32> = x.iter().zip(&self.pe_t).map(|(a, p)| a + p).collect();
