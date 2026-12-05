@@ -6,6 +6,10 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
 
 ## Unreleased
 
+- The `mix` stage (0.2.0) adds `note_items` beside `notes`: the same notes in the same order, each as
+  `{kind, region, text}`, where `kind` is `loudness` (loudness and true peak), `balance` or `width` (width and
+  phase) and `region` is the balance or width region the note is about (`low`, `low_mid`, `high_mid`, `high`), or
+  null. `notes` is unchanged, so older readers keep working.
 - The `card` command takes a raw `.f32` file (mono samples at 22,050 Hz) again, as `load` and the other commands do;
   0.7.0 read every input as an audio file. Cards are unchanged.
 

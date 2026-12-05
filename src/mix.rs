@@ -449,6 +449,20 @@ pub struct Mix {
     pub present: Vec<bool>,
 }
 
+/// One of the mix notes, with what it is about (`Mix::note_items`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MixNote {
+    pub kind: &'static str,
+    pub region: Option<&'static str>,
+    pub text: String,
+}
+
+impl MixNote {
+    fn into_json(self) -> Json {
+        Json::obj().with("kind", self.kind).with("region", self.region).with("text", self.text)
+    }
+}
+
 impl Mix {
     /// Measure mono or interleaved audio in one go.
     pub fn measure(interleaved: &[f32], sr: u32, channels: usize) -> Option<Mix> {
@@ -559,17 +573,33 @@ impl Mix {
 
     /// Plain-language notes from the measurements, for the card.
     pub fn notes(&self) -> Vec<String> {
+        self.note_items().into_iter().map(|n| n.text).collect()
+    }
+
+    /// The notes with what each is about: `kind` is "loudness" (loudness and true peak), "balance" or "width"
+    /// (width and phase), and `region` the balance or width region a note is about, if one.
+    pub fn note_items(&self) -> Vec<MixNote> {
         let mut out = Vec::new();
+        let mut push =
+            |kind: &'static str, region: Option<&'static str>, text: String| out.push(MixNote { kind, region, text });
         if let (Some(l), Some(plr)) = (self.integrated, self.plr()) {
             if plr < PLR_SQUASHED {
-                out.push(format!("Heavily limited master: {l:.1} LUFS with peaks only {plr:.1} dB above it"));
+                push(
+                    "loudness",
+                    None,
+                    format!("Heavily limited master: {l:.1} LUFS with peaks only {plr:.1} dB above it"),
+                );
             } else if plr > PLR_OPEN {
-                out.push(format!("Open dynamics: {l:.1} LUFS with peaks {plr:.1} dB above it"));
+                push("loudness", None, format!("Open dynamics: {l:.1} LUFS with peaks {plr:.1} dB above it"));
             }
         }
         if let Some(tp) = self.true_peak {
             if tp > TRUE_PEAK_CEILING {
-                out.push(format!("True peak {tp:.1} dBTP, above -1: may clip once encoded to MP3 or AAC"));
+                push(
+                    "loudness",
+                    None,
+                    format!("True peak {tp:.1} dBTP, above -1: may clip once encoded to MP3 or AAC"),
+                );
             }
         }
         let words = [
@@ -582,23 +612,27 @@ impl Mix {
             let Some(d) = d else { continue };
             if d.abs() >= BALANCE_NOTE_DB {
                 let (heavy, light) = words.iter().find(|w| w.0 == name).map(|w| (w.1, w.2)).unwrap_or(("", ""));
-                out.push(format!(
-                    "{} by {:.1} dB against the reference tilt",
-                    if d > 0.0 { heavy } else { light },
-                    d.abs()
-                ));
+                push(
+                    "balance",
+                    Some(name),
+                    format!("{} by {:.1} dB against the reference tilt", if d > 0.0 { heavy } else { light }, d.abs()),
+                );
             }
         }
         if let Some(w) = self.width() {
             if let Some((_, Some(low))) = w.first() {
                 if *low > WIDE_LOWS {
-                    out.push(format!("Lows are wide ({:.0}% side): they may thin out in mono", low * 100.0));
+                    push(
+                        "width",
+                        Some("low"),
+                        format!("Lows are wide ({:.0}% side): they may thin out in mono", low * 100.0),
+                    );
                 }
             }
         }
         if let Some(c) = self.correlation() {
             if c < 0.0 {
-                out.push(format!("Left and right are partly out of phase (correlation {c:.2})"));
+                push("width", None, format!("Left and right are partly out of phase (correlation {c:.2})"));
             }
         }
         out
@@ -626,6 +660,7 @@ impl Mix {
             .with("bands_hz", band_centres())
             .with("bands_db", levels)
             .with("notes", self.notes())
+            .with("note_items", self.note_items().into_iter().map(MixNote::into_json).collect::<Vec<_>>())
             .with("channels", self.channels)
             .with("sample_rate", self.sample_rate as i64)
             .with("reference_tilt_db_per_octave", REFERENCE_TILT_DB_PER_OCTAVE)
@@ -730,6 +765,35 @@ mod tests {
         let b = m.balance();
         assert!(b[0].1.unwrap() < -2.0 && b[3].1.unwrap() > 2.0, "{b:?}");
         assert!(m.notes().iter().any(|n| n.starts_with("Bright top")));
+        // Each note says what it is about, in the same order as the plain list.
+        let items = m.note_items();
+        assert_eq!(items.iter().map(|n| n.text.clone()).collect::<Vec<_>>(), m.notes());
+        let find = |start: &str| items.iter().find(|n| n.text.starts_with(start)).unwrap();
+        assert_eq!((find("Bright top").kind, find("Bright top").region), ("balance", Some("high")));
+        assert_eq!((find("Light in the bass").kind, find("Light in the bass").region), ("balance", Some("low")));
+        assert_eq!((find("Lows are wide").kind, find("Lows are wide").region), ("width", Some("low")));
+        let json = m.to_json();
+        let Some(Json::Arr(list)) = json.get("note_items") else { panic!("{json:?}") };
+        assert_eq!(list.len(), items.len());
+        assert_eq!(
+            list[0].get("text"),
+            json.get("notes").and_then(|n| if let Json::Arr(a) = n { a.first() } else { None })
+        );
+    }
+
+    #[test]
+    fn loudness_and_phase_notes_have_their_kinds() {
+        // A full-scale sine in antiphase: peaks above -1 dBTP and left and right out of phase.
+        let sr = 48000;
+        let s = sine(1000.0, sr, 5.0, 1.0, 0.0);
+        let inv: Vec<f32> = s.iter().map(|x| -x).collect();
+        let m = Mix::measure(&stereo(&s, &inv), sr, 2).unwrap();
+        let items = m.note_items();
+        let tp = items.iter().find(|n| n.text.starts_with("True peak")).unwrap();
+        assert_eq!((tp.kind, tp.region), ("loudness", None));
+        let phase = items.iter().find(|n| n.text.starts_with("Left and right")).unwrap();
+        assert_eq!((phase.kind, phase.region), ("width", None));
+        assert!(items.iter().all(|n| ["loudness", "balance", "width"].contains(&n.kind)));
     }
 
     #[test]

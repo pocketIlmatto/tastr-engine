@@ -124,7 +124,7 @@ const STAGES: [(&str, &str, &[&str], StageFn); 6] = [
     ("tags", "0.2.0", &["core", "sections"], tags::run),
     ("suggestions", "0.6.0", &["core", "sections", "tags"], suggestions::run),
     ("views", "0.2.0", &[], views::run),
-    ("mix", "0.1.0", &[], mix::run),
+    ("mix", "0.2.0", &[], mix::run),
 ];
 
 /// Every stage over the audio; a failing stage is recorded in card.errors and the stages that
