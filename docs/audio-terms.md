@@ -133,7 +133,10 @@ before it is mixed to mono and resampled. Its numbers go in the card's `extras["
   (above 0.2) get a note, since they thin out when played in mono. `correlation` is (mid - side) / (mid + side)
   over the loud frames: 1 for mono, 0 for unrelated channels, negative when partly out of phase. Both are null for
   mono files.
-- **Notes** (`notes`): the plain-language lines built from the above.
+- **Notes** (`notes`): the plain-language lines built from the above. `note_items` lists the same notes in the same order as
+  `{kind, region, text}`: `kind` is `loudness` (loudness and true peak notes), `balance` or `width` (width and
+  phase notes), and `region` names the region a balance or wide-lows note is about, or is null. Readers should
+  place notes by `kind` and `region`, not by their wording, which may change.
 
 Audio that reaches the engine already decoded (`tastr_card_f32`, the server's path for Opus) has no channels or
 original rate left, so the stage measures the mono 22,050 Hz audio instead: `channels` is 1, width and
