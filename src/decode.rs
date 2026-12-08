@@ -1,14 +1,21 @@
 //! Audio bytes in, mono f32 at the file's own rate out (symphonia), averaged over channels like librosa.to_mono.
 //! On the way, the loudness and mix meter (mix.rs) measures the audio at its own rate and channels.
+//!
+//! Also: a stretch of the file at its own rate and channels (`decode_range`), and its rate, channels and length
+//! without decoding it (`probe`). Opus, which symphonia demuxes but can't decode, goes through opus.rs.
 
 use std::io::Cursor;
 
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::TimeBase;
+
+use crate::opus;
 
 pub struct Decoded {
     pub samples: Vec<f32>,
@@ -17,14 +24,56 @@ pub struct Decoded {
     pub mix: Option<crate::mix::Mix>,
 }
 
+/// Audio at the file's own rate and channels.
+pub struct Pcm {
+    /// Interleaved frames.
+    pub samples: Vec<f32>,
+    pub sr: u32,
+    pub channels: usize,
+}
+
+impl Pcm {
+    pub fn frames(&self) -> usize {
+        self.samples.len() / self.channels.max(1)
+    }
+}
+
+/// A file's rate, channels and length in seconds, read from the container without decoding the audio.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Probe {
+    pub sr: u32,
+    pub channels: usize,
+    pub seconds: f64,
+}
+
 pub fn decode(bytes: Vec<u8>) -> Result<Decoded, String> {
-    // symphonia 0.5 refused a whole file whose ID3v2 tag has a compressed frame ("id3v2: compressed frames are
-    // not supported"; some FMA MP3s). 0.6 skips such frames, so this is a safety net for any tag error it still
-    // raises. Tags carry no audio, so then try again past them; files it reads already decode exactly as before.
+    past_id3_errors(bytes, decode_from)
+}
+
+/// The frames from `start` seconds to `end` seconds (to the end of the file if `end` is None), at the file's own
+/// rate and channels, with the same trims as `decode` (MP3 gapless, the MP4 edit list, Opus pre-skip). Only the
+/// range is kept while decoding, so a long file is never held whole. A range past the end gives no frames.
+pub fn decode_range(bytes: Vec<u8>, start: f64, end: Option<f64>) -> Result<Pcm, String> {
+    if !(start.is_finite() && start >= 0.0) || end.is_some_and(|e| !(e.is_finite() && e >= start)) {
+        return Err(format!("bad range: {start} to {end:?}"));
+    }
+    past_id3_errors(bytes, |b| range_from(b, start, end))
+}
+
+/// The rate, channels and length of the file, from its packets' durations (no decoding), with the same trims
+/// as `decode`. Within a packet or so of the decoded length.
+pub fn probe(bytes: Vec<u8>) -> Result<Probe, String> {
+    past_id3_errors(bytes, probe_from)
+}
+
+/// symphonia 0.5 refused a whole file whose ID3v2 tag has a compressed frame ("id3v2: compressed frames are not
+/// supported"; some FMA MP3s). 0.6 skips such frames, so this is a safety net for any tag error it still raises.
+/// Tags carry no audio, so then try again past them; files it reads already decode exactly as before.
+fn past_id3_errors<T>(bytes: Vec<u8>, f: impl Fn(Vec<u8>) -> Result<T, String>) -> Result<T, String> {
     let id3 = id3v2_len(&bytes);
     let retry = (id3 > 0).then(|| bytes[id3..].to_vec());
-    match decode_from(bytes) {
-        Err(e) if e.contains("id3v2") && retry.is_some() => decode_from(retry.unwrap_or_default()),
+    match f(bytes) {
+        Err(e) if e.contains("id3v2") && retry.is_some() => f(retry.unwrap_or_default()),
         r => r,
     }
 }
@@ -40,76 +89,141 @@ fn id3v2_len(b: &[u8]) -> usize {
     at.min(b.len())
 }
 
-fn decode_from(bytes: Vec<u8>) -> Result<Decoded, String> {
-    let edit = mp4_edit(&bytes);
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
-    let mut format = symphonia::default::get_probe()
-        .probe(&Hint::new(), mss, FormatOptions::default(), MetadataOptions::default())
-        .map_err(|e| format!("unrecognised audio: {e}"))?;
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.as_ref().and_then(|c| c.audio()).is_some())
-        .ok_or("no audio track")?;
-    let track_id = track.id;
-    let params = track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("no audio track")?;
-    let sr = params.sample_rate.unwrap_or(0);
-    if sr != 0 {
-        crate::resample::check_rate(sr)?;
+/// A file opened for decoding its first audio track.
+struct Source {
+    format: Box<dyn FormatReader>,
+    track_id: u32,
+    params: AudioCodecParameters,
+    /// The track's rate as the container states it (0 if it doesn't).
+    sr: u32,
+    time_base: Option<TimeBase>,
+    /// Encoder delay and padding the container declares, in frames (MP3 gapless), which the decoder trims.
+    gapless: u64,
+    edit: Option<Mp4Edit>,
+}
+
+impl Source {
+    fn open(bytes: Vec<u8>) -> Result<Source, String> {
+        let edit = mp4_edit(&bytes);
+        let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
+        let format = symphonia::default::get_probe()
+            .probe(&Hint::new(), mss, FormatOptions::default(), MetadataOptions::default())
+            .map_err(|e| format!("unrecognised audio: {e}"))?;
+        let track = format
+            .tracks()
+            .iter()
+            .find(|t| t.codec_params.as_ref().and_then(|c| c.audio()).is_some())
+            .ok_or("no audio track")?;
+        let track_id = track.id;
+        let time_base = track.time_base;
+        let gapless = track.delay.unwrap_or(0) as u64 + track.padding.unwrap_or(0) as u64;
+        let params = track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("no audio track")?.clone();
+        let sr = if params.codec == CODEC_ID_OPUS { opus::RATE } else { params.sample_rate.unwrap_or(0) };
+        if sr != 0 {
+            crate::resample::check_rate(sr)?;
+        }
+        if params.codec == CODEC_ID_OPUS && edit.is_some() {
+            // symphonia's MP4 reader loses the start of Opus tracks (checked against libopus); YouTube and the
+            // other sites send Opus in WebM or Ogg, so refuse it rather than give audio that is off in time.
+            return Err("unsupported codec: Opus in MP4".into());
+        }
+        Ok(Source { format, track_id, params, sr, time_base, gapless, edit })
     }
-    // Gapless trims the encoder delay and padding MP3 files declare, as libsndfile/mpg123 do. (0.6 moved the
-    // switch from the format to the decoder; it is on by default, set here so it stays on.)
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(true))
-        .map_err(|e| format!("unsupported codec: {e}"))?;
-    let (mut samples, sr, mix) = decode_mono(format.as_mut(), decoder.as_mut(), track_id, sr)?;
+
+    fn codec(&self) -> Result<Codec, String> {
+        if self.params.codec == CODEC_ID_OPUS {
+            let head = opus::Head::parse(self.params.extra_data.as_deref().unwrap_or_default())?;
+            return Ok(Codec::Opus(opus::Decoder::new(&head)?));
+        }
+        // Gapless trims the encoder delay and padding MP3 files declare, as libsndfile/mpg123 do. (0.6 moved the
+        // switch from the format to the decoder; it is on by default, set here so it stays on.)
+        let decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(&self.params, &AudioDecoderOptions::default().gapless(true))
+            .map_err(|e| format!("unsupported codec: {e}"))?;
+        Ok(Codec::Symphonia(decoder, Vec::new()))
+    }
+
+    /// Decodes every packet of the track in order, calling `each(interleaved frames, rate, channels)` for each
+    /// non-empty one until the packets end or `each` returns false.
+    fn each_block(&mut self, mut each: impl FnMut(&[f32], u32, usize) -> bool) -> Result<(), String> {
+        let mut codec = self.codec()?;
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(Some(p)) => p,
+                Ok(None) => break,
+                Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(Error::ResetRequired) => break,
+                Err(e) => return Err(format!("read error: {e}")),
+            };
+            if packet.track_id != self.track_id {
+                continue;
+            }
+            let more = match &mut codec {
+                Codec::Symphonia(decoder, buf) => {
+                    let audio = match decoder.decode(&packet) {
+                        Ok(a) => a,
+                        Err(Error::DecodeError(_)) => continue, // a damaged frame: skip it, as mpg123 does
+                        Err(e) => return Err(format!("decode error: {e}")),
+                    };
+                    let sr = audio.spec().rate();
+                    let channels = audio.spec().channels().count();
+                    if channels == 0 || audio.frames() == 0 {
+                        continue;
+                    }
+                    audio.copy_to_vec_interleaved(buf);
+                    each(buf, sr, channels)
+                }
+                Codec::Opus(d) => {
+                    // Only Ogg sets an end trim (from the last page's granule position), on the last packet.
+                    let trim_end = usize::try_from(packet.trim_end.get()).unwrap_or(usize::MAX);
+                    let channels = d.channels;
+                    let frames = d.decode(&packet.data, trim_end);
+                    if frames.is_empty() {
+                        continue;
+                    }
+                    each(frames, opus::RATE, channels)
+                }
+            };
+            if !more {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What turns a track's packets into samples.
+enum Codec {
+    /// With the buffer each packet's frames are copied into.
+    Symphonia(Box<dyn AudioDecoder>, Vec<f32>),
+    Opus(opus::Decoder),
+}
+
+fn decode_from(bytes: Vec<u8>) -> Result<Decoded, String> {
+    let mut src = Source::open(bytes)?;
+    let (mut samples, sr, mix) = decode_mono(&mut src)?;
     if sr == 0 || samples.is_empty() {
         return Err("no audio decoded".into());
     }
     crate::resample::check_rate(sr)?;
-    if let Some(e) = edit {
+    if let Some(e) = &src.edit {
         samples = e.apply(samples, sr);
     }
     Ok(Decoded { samples, sr, mix })
 }
 
-/// Every packet of the track, decoded and mixed to mono: (samples, sample rate, which starts as `sr`, the mix
-/// measurements). The meter sees the packets as decoded, before the M4A edit list trims the priming.
-fn decode_mono(
-    format: &mut dyn FormatReader,
-    decoder: &mut dyn AudioDecoder,
-    track_id: u32,
-    mut sr: u32,
-) -> Result<(Vec<f32>, u32, Option<crate::mix::Mix>), String> {
+/// Every packet of the track, decoded and mixed to mono: (samples, sample rate, which starts as the container's,
+/// the mix measurements). The meter sees the packets as decoded, before the M4A edit list trims the priming.
+fn decode_mono(src: &mut Source) -> Result<(Vec<f32>, u32, Option<crate::mix::Mix>), String> {
+    let mut sr = src.sr;
     let mut samples = Vec::new();
-    let mut buf: Vec<f32> = Vec::new();
     let mut meter: Option<crate::mix::Meter> = None;
     let mut metering = true;
-    loop {
-        let packet = match format.next_packet() {
-            Ok(Some(p)) => p,
-            Ok(None) => break,
-            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(Error::ResetRequired) => break,
-            Err(e) => return Err(format!("read error: {e}")),
-        };
-        if packet.track_id != track_id {
-            continue;
-        }
-        let audio = match decoder.decode(&packet) {
-            Ok(a) => a,
-            Err(Error::DecodeError(_)) => continue, // a damaged frame: skip it, as mpg123 does
-            Err(e) => return Err(format!("decode error: {e}")),
-        };
-        sr = audio.spec().rate();
-        let channels = audio.spec().channels().count();
-        if channels == 0 || audio.frames() == 0 {
-            continue;
-        }
-        audio.copy_to_vec_interleaved(&mut buf);
+    src.each_block(|buf, rate, channels| {
+        sr = rate;
         if metering {
             match &mut meter {
-                Some(m) if m.sample_rate() == sr && m.channels() == channels => m.push(&buf),
+                Some(m) if m.sample_rate() == sr && m.channels() == channels => m.push(buf),
                 Some(_) => {
                     meter = None;
                     metering = false;
@@ -117,15 +231,108 @@ fn decode_mono(
                 None => {
                     meter = crate::mix::Meter::new(sr, channels);
                     match &mut meter {
-                        Some(m) => m.push(&buf),
+                        Some(m) => m.push(buf),
                         None => metering = false,
                     }
                 }
             }
         }
-        push_mono(&mut samples, &buf, channels);
-    }
+        push_mono(&mut samples, buf, channels);
+        true
+    })?;
     Ok((samples, sr, meter.map(|m| m.finish())))
+}
+
+fn range_from(bytes: Vec<u8>, start: f64, end: Option<f64>) -> Result<Pcm, String> {
+    let mut src = Source::open(bytes)?;
+    let edit = src.edit.take();
+    let mut out = Vec::new();
+    let mut spec: Option<(u32, usize)> = None;
+    let mut changed = false;
+    // Frames decoded so far, and the frames to keep, [lo, hi), counted from the first decoded frame.
+    let (mut at, mut lo, mut hi) = (0usize, 0usize, usize::MAX);
+    src.each_block(|buf, rate, channels| {
+        match spec {
+            None => {
+                spec = Some((rate, channels));
+                let frames = |s: f64| (s * rate as f64).round() as usize;
+                let (skip, keep) = edit.as_ref().map_or((0, usize::MAX), |e| e.frames(rate));
+                lo = skip.saturating_add(frames(start));
+                hi = skip.saturating_add(end.map_or(keep, |e| frames(e).min(keep)));
+            }
+            Some(s) if s != (rate, channels) => {
+                changed = true;
+                return false;
+            }
+            Some(_) => {}
+        }
+        let n = buf.len() / channels;
+        let (a, b) = (lo.max(at), hi.min(at + n));
+        if a < b {
+            out.extend_from_slice(&buf[(a - at) * channels..(b - at) * channels]);
+        }
+        at += n;
+        at < hi
+    })?;
+    if changed {
+        return Err("the sample rate or channel count changes part way through".into());
+    }
+    let (sr, channels) = spec.ok_or("no audio decoded")?;
+    crate::resample::check_rate(sr)?;
+    Ok(Pcm { samples: out, sr, channels })
+}
+
+fn probe_from(bytes: Vec<u8>) -> Result<Probe, String> {
+    let mut src = Source::open(bytes)?;
+    let channels = src.params.channels.as_ref().map_or(0, |c| c.count());
+    if src.sr == 0 || channels == 0 {
+        return Err("no sample rate or channel count".into());
+    }
+    let opus = src.params.codec == CODEC_ID_OPUS;
+    let pre_skip =
+        if opus { opus::Head::parse(src.params.extra_data.as_deref().unwrap_or_default())?.pre_skip as u64 } else { 0 };
+    // Opus counts samples at 48 kHz from each packet's table of contents (a Matroska track's time base is in
+    // milliseconds, not samples). Everything else adds up the durations the demuxer gives its packets, in the
+    // track's time base, and decodes only a packet that comes without one (Matroska gives none).
+    let (mut units, mut frames) = (0u64, 0u64);
+    let mut codec: Option<Box<dyn AudioDecoder>> = None;
+    loop {
+        let packet = match src.format.next_packet() {
+            Ok(Some(p)) => p,
+            Ok(None) => break,
+            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(Error::ResetRequired) => break,
+            Err(e) => return Err(format!("read error: {e}")),
+        };
+        if packet.track_id != src.track_id {
+            continue;
+        }
+        if opus {
+            let n = opus::packet_frames(&packet.data) as u64;
+            frames += n - packet.trim_end.get().min(n);
+        } else if packet.dur.get() > 0 {
+            units = units.saturating_add(packet.dur.get());
+        } else {
+            if codec.is_none() {
+                codec = match src.codec()? {
+                    Codec::Symphonia(d, _) => Some(d),
+                    Codec::Opus(_) => None,
+                };
+            }
+            if let Some(Ok(audio)) = codec.as_mut().map(|d| d.decode(&packet)) {
+                frames += audio.frames() as u64;
+            }
+        }
+    }
+    let mut seconds = frames.saturating_sub(pre_skip) as f64 / src.sr as f64;
+    if units > 0 {
+        let tb = src.time_base.ok_or("no time base")?;
+        seconds += units.saturating_sub(src.gapless) as f64 * tb.numer.get() as f64 / tb.denom.get() as f64;
+    }
+    if let Some(e) = &src.edit {
+        seconds = (seconds - e.skip as f64 / e.media_timescale as f64).clamp(0.0, e.seconds);
+    }
+    Ok(Probe { sr: src.sr, channels, seconds })
 }
 
 /// Append interleaved frames as mono: np.mean over channels in float32, a left-to-right sum, then one division.
@@ -151,10 +358,16 @@ impl Mp4Edit {
     /// The samples the edit plays. symphonia (0.5 and 0.6) ignores MP4 edit lists, which is where AAC files say how much
     /// priming to drop.
     fn apply(&self, samples: Vec<f32>, sr: u32) -> Vec<f32> {
-        let skip = ((self.skip as f64) * sr as f64 / self.media_timescale as f64).round() as usize;
-        let keep = (self.seconds * sr as f64).round() as usize;
+        let (skip, keep) = self.frames(sr);
         let end = skip.saturating_add(keep).min(samples.len());
         samples[skip.min(end)..end].to_vec()
+    }
+
+    /// (frames to skip, frames to keep) at `sr`.
+    fn frames(&self, sr: u32) -> (usize, usize) {
+        let skip = ((self.skip as f64) * sr as f64 / self.media_timescale as f64).round() as usize;
+        let keep = (self.seconds * sr as f64).round() as usize;
+        (skip, keep)
     }
 }
 
@@ -322,5 +535,183 @@ mod tests {
     #[test]
     fn a_huge_sample_rate_is_an_error_from_load() {
         assert!(crate::load(wav(4_000_000_000, 4000)).is_err());
+    }
+
+    use crate::testaudio as ta;
+
+    /// Two seconds of the test signal, in Ogg and in WebM, with the source samples.
+    fn opus_files(channels: usize) -> (Vec<f32>, Vec<u8>, Vec<u8>) {
+        let pcm = ta::signal(2.0, channels);
+        let (packets, pre_skip) = ta::encode(&pcm, channels);
+        let frames = pcm.len() / channels;
+        (pcm.clone(), ta::ogg(&packets, channels, pre_skip, frames), ta::webm(&packets, channels, pre_skip))
+    }
+
+    /// The error of `got` against `want` shifted by `lag` frames, relative to `want`'s level, past the first 20 ms.
+    fn error_at(got: &[f32], want: &[f32], channels: usize, lag: isize) -> f64 {
+        let (mut err, mut level) = (0.0f64, 0.0f64);
+        let frames = (got.len().min(want.len()) / channels) as isize;
+        for f in 960..frames - 960 {
+            for c in 0..channels as isize {
+                let w = want[((f + lag) * channels as isize + c) as usize] as f64;
+                let g = got[(f * channels as isize + c) as usize] as f64;
+                err += (g - w).powi(2);
+                level += w.powi(2);
+            }
+        }
+        (err / level).sqrt()
+    }
+
+    #[test]
+    fn opus_in_ogg_and_webm_decodes_in_time_with_the_source() {
+        for channels in [1, 2] {
+            let (pcm, ogg, webm) = opus_files(channels);
+            for (name, file) in [("ogg", ogg), ("webm", webm)] {
+                let d = decode_range(file, 0.0, None).unwrap();
+                assert_eq!((d.sr, d.channels), (48_000, channels), "{name}");
+                // Ogg's last page trims the padding; WebM keeps up to one packet of it (symphonia doesn't pass
+                // Matroska's DiscardPadding on).
+                let extra = if name == "ogg" { 0 } else { 960 };
+                assert!(d.frames() >= 96_000 && d.frames() <= 96_000 + extra, "{name}: {}", d.frames());
+                // Pre-skip dropped: the audio lines up with the source, and not 312 frames either way.
+                let e = error_at(&d.samples, &pcm, channels, 0);
+                assert!(e < 0.1, "{name} {channels}: error {e}");
+                for lag in [-312, -48, 48, 312] {
+                    assert!(error_at(&d.samples, &pcm, channels, lag) > 2.0 * e, "{name} lag {lag}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opus_goes_through_load_and_the_mix_meter() {
+        let (_, ogg, webm) = opus_files(2);
+        for file in [ogg, webm] {
+            let d = decode(file.clone()).unwrap();
+            assert_eq!(d.sr, 48_000);
+            assert!(d.mix.is_some());
+            let y = crate::load(file).unwrap();
+            assert!((y.len() as i64 - 44_100).abs() <= 450, "{}", y.len());
+        }
+    }
+
+    #[test]
+    fn a_range_is_the_same_frames_as_the_whole_file() {
+        let (_, ogg, webm) = opus_files(2);
+        let mut tone = wav(8_000, 16_000);
+        for (i, v) in tone[44..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            v.copy_from_slice(&((i % 100) as i16 * 300).to_le_bytes());
+        }
+        for file in [ogg, webm, tone] {
+            let whole = decode_range(file.clone(), 0.0, None).unwrap();
+            let (sr, ch) = (whole.sr as usize, whole.channels);
+            let part = decode_range(file.clone(), 0.5, Some(1.25)).unwrap();
+            assert_eq!(part.samples, whole.samples[sr / 2 * ch..sr * 5 / 4 * ch]);
+            let tail = decode_range(file.clone(), 1.5, None).unwrap();
+            assert_eq!(tail.samples, whole.samples[sr * 3 / 2 * ch..]);
+            assert_eq!(decode_range(file.clone(), 9.0, Some(10.0)).unwrap().frames(), 0);
+            // The mono decode `load` uses is the same audio, mixed down.
+            let mono = decode(file.clone()).unwrap().samples;
+            let mut mixed = Vec::new();
+            push_mono(&mut mixed, &whole.samples, ch);
+            assert_eq!(mono, mixed);
+            for (start, end) in [(-1.0, None), (2.0, Some(1.0)), (f64::NAN, None), (0.0, Some(f64::INFINITY))] {
+                assert!(decode_range(file.clone(), start, end).is_err(), "{start} {end:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn probe_reads_the_length_without_decoding() {
+        let (_, ogg, webm) = opus_files(2);
+        let p = probe(ogg).unwrap();
+        assert_eq!((p.sr, p.channels, p.seconds), (48_000, 2, 2.0));
+        let p = probe(webm).unwrap();
+        assert_eq!((p.sr, p.channels), (48_000, 2));
+        assert!((2.0..=2.02).contains(&p.seconds), "{}", p.seconds);
+        assert_eq!(probe(wav(8_000, 12_000)).unwrap(), Probe { sr: 8_000, channels: 1, seconds: 1.5 });
+        assert!(probe(b"not audio at all".to_vec()).is_err());
+    }
+
+    #[test]
+    fn a_damaged_opus_packet_is_concealed_and_keeps_the_time() {
+        let pcm = ta::signal(2.0, 2);
+        let (mut packets, pre_skip) = ta::encode(&pcm, 2);
+        let good = decode_range(ta::ogg(&packets, 2, pre_skip, 96_000), 0.0, None).unwrap();
+        // Two 10 ms CELT frames of equal size (code 1) need an even number of bytes after the TOC byte. The
+        // packet's length is still 20 ms, so the demuxer's timing stays as it was.
+        packets[50] = vec![(30 << 3) | 1, 1, 2, 3];
+        let bad = decode_range(ta::ogg(&packets, 2, pre_skip, 96_000), 0.0, None).unwrap();
+        assert_eq!(bad.frames(), good.frames());
+        assert_eq!(bad.samples[..48 * 960 * 2], good.samples[..48 * 960 * 2]);
+    }
+
+    #[test]
+    fn a_damaged_short_packet_is_concealed_for_its_own_length() {
+        let pcm = ta::signal(2.0, 2);
+        let (mut packets, pre_skip) = ta::encode(&pcm, 2);
+        let good = decode_range(ta::webm(&packets, 2, pre_skip), 0.0, None).unwrap();
+        // 10 ms (two 5 ms frames) where 20 ms packets came before; the decoder refuses it (odd payload).
+        packets[50] = vec![(29 << 3) | 1, 1, 2, 3];
+        let bad = decode_range(ta::webm(&packets, 2, pre_skip), 0.0, None).unwrap();
+        assert_eq!(bad.frames(), good.frames() - 480);
+        assert_eq!(bad.samples[..48 * 960 * 2], good.samples[..48 * 960 * 2]);
+    }
+
+    #[test]
+    fn packets_over_1500_bytes_decode() {
+        // 60 ms packets at 400 kbit/s are about 3,000 bytes: three frames, each under Opus's 1,275-byte limit.
+        let pcm = ta::signal(2.0, 2);
+        let (packets, pre_skip) = ta::encode_with(&pcm, 2, 2880, 400_000);
+        assert!(packets.iter().any(|p| p.len() > 1500), "{}", packets.iter().map(Vec::len).max().unwrap_or(0));
+        for file in [ta::ogg(&packets, 2, pre_skip, 96_000), ta::webm(&packets, 2, pre_skip)] {
+            let d = decode_range(file, 0.0, None).unwrap();
+            let e = error_at(&d.samples, &pcm, 2, 0);
+            assert!(e < 0.1, "error {e}");
+        }
+    }
+
+    #[test]
+    fn surround_opus_is_refused() {
+        let pcm = ta::signal(0.5, 2);
+        let (packets, _) = ta::encode(&pcm, 2);
+        let mut head = ta::opus_head(2, 312);
+        head[9] = 6;
+        head[18] = 1;
+        head.extend_from_slice(&[4, 2, 0, 4, 1, 2, 3, 5]);
+        let e = decode(ta::webm_with_head(&packets, 6, &head)).err().unwrap_or_default();
+        assert!(e.contains("more than two channels"), "{e}");
+    }
+
+    #[test]
+    fn a_bad_opus_header_is_an_error() {
+        let pcm = ta::signal(0.5, 2);
+        let (packets, _) = ta::encode(&pcm, 2);
+        // Three channels in mapping family 0. symphonia's Ogg reader refuses that header itself; its Matroska
+        // reader passes it on to ours.
+        assert!(decode(ta::ogg(&packets, 3, 312, 24_000)).is_err());
+        let e = decode(ta::webm(&packets, 3, 312)).err().unwrap_or_default();
+        assert!(e.contains("more than two channels"), "{e}");
+        let mut head = ta::opus_head(2, 312);
+        head[8] = 0x10; // a version this decoder doesn't know
+        let e = decode(ta::webm_with_head(&packets, 2, &head)).err().unwrap_or_default();
+        assert!(e.contains("bad Opus header"), "{e}");
+    }
+
+    /// Writes the test Opus files to $OPUS_FIXTURES, for the workflow that compares the native and WebAssembly
+    /// builds on them (.github/workflows/test.yml).
+    #[test]
+    #[ignore]
+    fn write_opus_fixtures() {
+        let dir = std::env::var("OPUS_FIXTURES").expect("OPUS_FIXTURES");
+        std::fs::create_dir_all(&dir).unwrap();
+        for channels in [1, 2] {
+            let pcm = ta::signal(12.0, channels);
+            let (packets, pre_skip) = ta::encode(&pcm, channels);
+            let frames = pcm.len() / channels;
+            std::fs::write(format!("{dir}/test-{channels}.opus"), ta::ogg(&packets, channels, pre_skip, frames))
+                .unwrap();
+            std::fs::write(format!("{dir}/test-{channels}.webm"), ta::webm(&packets, channels, pre_skip)).unwrap();
+        }
     }
 }

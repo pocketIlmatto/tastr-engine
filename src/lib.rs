@@ -19,11 +19,15 @@ pub mod json;
 pub mod mix;
 pub mod music;
 pub mod np;
+#[cfg(feature = "decode")]
+pub mod opus;
 pub mod resample;
 pub mod rhythm;
 pub mod segment;
 pub mod spectral;
 pub mod stages;
+#[cfg(all(test, feature = "decode"))]
+mod testaudio;
 
 pub use features::Matrix;
 
@@ -45,6 +49,13 @@ pub fn load(bytes: Vec<u8>) -> Result<Vec<f32>, String> {
 pub fn load_mixed(bytes: Vec<u8>) -> Result<(Vec<f32>, Option<mix::Mix>), String> {
     let d = decode::decode(bytes)?;
     Ok((resample::try_resample(&d.samples, d.sr, SR)?, d.mix))
+}
+
+/// The file's rate, channels and length (decode::probe) as `{"rate", "channels", "seconds"}` JSON.
+#[cfg(feature = "decode")]
+pub fn probe_json(bytes: Vec<u8>) -> Result<String, String> {
+    let p = decode::probe(bytes)?;
+    Ok(json::Json::obj().with("rate", p.sr as i64).with("channels", p.channels).with("seconds", p.seconds).to_string())
 }
 
 /// The whole card for the audio. `beats_per_bar` (3 or 4) sets
@@ -172,6 +183,8 @@ pub mod ffi {
     thread_local! {
         static OUT: RefCell<Vec<(&'static str, Matrix)>> = const { RefCell::new(Vec::new()) };
         static CARD: RefCell<String> = const { RefCell::new(String::new()) };
+        /// The last tastr_decode_range's audio: interleaved frames, rate, channels.
+        static PCM: RefCell<(Vec<f32>, u32, u32)> = const { RefCell::new((Vec::new(), 0, 0)) };
     }
 
     /// Decodes the `len` bytes at `ptr` and analyses them into a card. `beats_per_bar` is 3 or 4 to set the
@@ -260,6 +273,73 @@ pub mod ffi {
             let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
             match load(bytes) {
                 Ok(y) => finish(dj_json(y, beats_per_bar)),
+                Err(e) => fail(e),
+            }
+        })
+    }
+
+    /// Decodes the `len` file bytes at `ptr` from `start` seconds to `end` seconds (to the end of the file if `end`
+    /// is negative), at the file's own rate and channels (decode::decode_range). Returns the number of frames;
+    /// read the interleaved float32 samples (frames x channels of them) from `tastr_pcm_ptr` and the rate and
+    /// channels from `tastr_pcm_rate` and `tastr_pcm_channels`, until the next call; `tastr_pcm_free` lets the
+    /// memory go. An error returns -(n + 1) with an n-byte message at `tastr_card_ptr`, as tastr_card.
+    ///
+    /// # Safety
+    /// As tastr_card.
+    #[cfg(feature = "decode")]
+    #[no_mangle]
+    pub unsafe extern "C" fn tastr_decode_range(ptr: *mut u8, len: usize, start: f64, end: f64) -> i32 {
+        guard(|| {
+            let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
+            tastr_pcm_free();
+            let end = (end >= 0.0).then_some(end);
+            match decode::decode_range(bytes, start, end) {
+                Ok(pcm) => match i32::try_from(pcm.frames()) {
+                    Ok(n) => {
+                        PCM.with(|p| *p.borrow_mut() = (pcm.samples, pcm.sr, pcm.channels as u32));
+                        n
+                    }
+                    Err(_) => fail("range too long: decode it in parts".into()),
+                },
+                Err(e) => fail(e),
+            }
+        })
+    }
+
+    /// The samples of the last tastr_decode_range.
+    #[no_mangle]
+    pub extern "C" fn tastr_pcm_ptr() -> *const f32 {
+        PCM.with(|p| p.borrow().0.as_ptr())
+    }
+
+    #[no_mangle]
+    pub extern "C" fn tastr_pcm_rate() -> u32 {
+        PCM.with(|p| p.borrow().1)
+    }
+
+    #[no_mangle]
+    pub extern "C" fn tastr_pcm_channels() -> u32 {
+        PCM.with(|p| p.borrow().2)
+    }
+
+    /// Lets the last tastr_decode_range's samples go.
+    #[no_mangle]
+    pub extern "C" fn tastr_pcm_free() {
+        PCM.with(|p| *p.borrow_mut() = (Vec::new(), 0, 0));
+    }
+
+    /// The rate, channels and length of the `len` file bytes at `ptr` (decode::probe), without decoding the
+    /// audio, as `{"rate", "channels", "seconds"}` JSON; return value and buffer as tastr_card.
+    ///
+    /// # Safety
+    /// As tastr_card.
+    #[cfg(feature = "decode")]
+    #[no_mangle]
+    pub unsafe extern "C" fn tastr_probe(ptr: *mut u8, len: usize) -> i32 {
+        guard(|| {
+            let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
+            match probe_json(bytes) {
+                Ok(j) => finish(j),
                 Err(e) => fail(e),
             }
         })
@@ -451,6 +531,50 @@ mod tests {
         assert!(n < 0);
         let msg = unsafe { std::slice::from_raw_parts(tastr_card_ptr(), (-n - 1) as usize) };
         assert_eq!(std::str::from_utf8(msg).unwrap(), "engine panicked: boom");
+    }
+
+    /// Copies `b` into memory from tastr_alloc, as a caller does.
+    #[cfg(feature = "decode")]
+    fn alloc(b: &[u8]) -> *mut u8 {
+        let ptr = tastr_alloc(b.len());
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), ptr, b.len()) };
+        ptr
+    }
+
+    #[cfg(feature = "decode")]
+    fn message(n: i32) -> String {
+        let s =
+            unsafe { std::slice::from_raw_parts(tastr_card_ptr(), if n < 0 { (-n - 1) as usize } else { n as usize }) };
+        String::from_utf8(s.to_vec()).unwrap()
+    }
+
+    #[cfg(feature = "decode")]
+    #[test]
+    fn the_c_interface_decodes_a_range_and_probes() {
+        use crate::testaudio as ta;
+        let pcm = ta::signal(2.0, 2);
+        let (packets, pre_skip) = ta::encode(&pcm, 2);
+        let ogg = ta::ogg(&packets, 2, pre_skip, 96_000);
+        let n = unsafe { tastr_decode_range(alloc(&ogg), ogg.len(), 0.5, 1.0) };
+        assert_eq!(n, 24_000);
+        assert_eq!((tastr_pcm_rate(), tastr_pcm_channels()), (48_000, 2));
+        let got = unsafe { std::slice::from_raw_parts(tastr_pcm_ptr(), 2 * n as usize) }.to_vec();
+        let want = crate::decode::decode_range(ogg.clone(), 0.5, Some(1.0)).unwrap();
+        assert_eq!(got, want.samples);
+        // A negative end reads to the end of the file.
+        assert_eq!(unsafe { tastr_decode_range(alloc(&ogg), ogg.len(), 1.5, -1.0) }, 24_000);
+        tastr_pcm_free();
+        assert_eq!((tastr_pcm_rate(), tastr_pcm_channels()), (0, 0));
+
+        let n = unsafe { tastr_probe(alloc(&ogg), ogg.len()) };
+        assert_eq!(message(n), r#"{"rate": 48000, "channels": 2, "seconds": 2.0}"#);
+
+        let junk = b"not audio".to_vec();
+        let n = unsafe { tastr_decode_range(alloc(&junk), junk.len(), 0.0, -1.0) };
+        assert!(n < 0 && message(n).starts_with("unrecognised audio"), "{}", message(n));
+        assert!(unsafe { tastr_probe(alloc(&junk), junk.len()) } < 0);
+        let n = unsafe { tastr_decode_range(alloc(&ogg), ogg.len(), 1.0, 0.5) };
+        assert!(n < 0 && message(n).starts_with("bad range"), "{}", message(n));
     }
 
     #[cfg(feature = "decode")]
