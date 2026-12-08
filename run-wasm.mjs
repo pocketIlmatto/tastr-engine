@@ -3,6 +3,9 @@
 // out dir, writes each output there as <name>.f32 plus manifest.json, like the binary.
 // node run-wasm.mjs <tastr_engine.wasm> card <audio file> <out.json> [beats per bar]: the whole card, like
 // `tastr-engine card`.
+// node run-wasm.mjs <tastr_engine.wasm> range <audio file> <start s> <end s | end> <out.f32>: that stretch at the
+// file's own rate and channels, like `tastr-engine range`. node run-wasm.mjs <tastr_engine.wasm> probe <audio file>:
+// rate, channels and seconds, like `tastr-engine probe`.
 import fs from "node:fs";
 
 const args = process.argv.slice(2);
@@ -22,6 +25,27 @@ if (args[1] === "card") {
   fs.writeFileSync(args[3], json + "\n");
   console.log(JSON.stringify({ card: +((performance.now() - t0) / 1000).toFixed(3),
                                memory_mb: +(w.memory.buffer.byteLength / 2 ** 20).toFixed(1) }));
+  process.exit(0);
+}
+if (args[1] === "range" || args[1] === "probe") {
+  const bytes = fs.readFileSync(args[2]);
+  const ptr = w.tastr_alloc(bytes.length);
+  new Uint8Array(w.memory.buffer, ptr, bytes.length).set(bytes);
+  const n = args[1] === "probe" ? w.tastr_probe(ptr, bytes.length)
+    : w.tastr_decode_range(ptr, bytes.length, Number(args[3]), args[4] === "end" ? -1 : Number(args[4]));
+  if (n < 0) {
+    const msg = new TextDecoder().decode(new Uint8Array(w.memory.buffer, w.tastr_card_ptr(), -n - 1));
+    console.error(args[2] + ": " + msg);
+    process.exit(1);
+  }
+  if (args[1] === "probe") {
+    console.log(new TextDecoder().decode(new Uint8Array(w.memory.buffer, w.tastr_card_ptr(), n)));
+  } else {
+    const ch = w.tastr_pcm_channels();
+    const data = new Float32Array(w.memory.buffer, w.tastr_pcm_ptr(), n * ch).slice();
+    fs.writeFileSync(args[5], Buffer.from(data.buffer));
+    console.log(`{"rate": ${w.tastr_pcm_rate()}, "channels": ${ch}, "frames": ${n}}`);
+  }
   process.exit(0);
 }
 const [, audioPath, outDir] = args;

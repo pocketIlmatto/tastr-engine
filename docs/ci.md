@@ -4,8 +4,10 @@
 
 `.github/workflows/test.yml` runs on every pull request and on `main`: a native build, a WebAssembly build
 (`wasm32-unknown-unknown`), `cargo clippy` with warnings as errors, `cargo test --lib`, and
-`cargo publish --dry-run`, which checks that the files crates.io would get build on their own. Its job, `test`,
-is a required check on `main`.
+`cargo publish --dry-run`, which checks that the files crates.io would get build on their own. A last step writes
+Opus files made at test time (Ogg and WebM, mono and stereo) and checks that the native program and the
+WebAssembly build (through `run-wasm.mjs`) give the same bytes on them: the card, a decoded stretch and the
+length. Its job, `test`, is a required check on `main`.
 
 Run the same locally before pushing:
 
@@ -14,6 +16,12 @@ cargo build --release --locked
 cargo build --release --locked --lib --target wasm32-unknown-unknown
 cargo clippy --release --locked --all-targets -- -D warnings
 cargo test --release --locked --lib
+# The Opus parity step, as test.yml runs it:
+OPUS_FIXTURES=/tmp/opus cargo test --release --locked --lib write_opus_fixtures -- --ignored
+for f in /tmp/opus/*; do
+  target/release/tastr-engine card "$f" native.json && node run-wasm.mjs \
+    target/wasm32-unknown-unknown/release/tastr_engine.wasm card "$f" wasm.json && cmp native.json wasm.json
+done
 ```
 
 The Tastr app has more tests of the engine (whole cards compared with stored ones and with librosa). They run in

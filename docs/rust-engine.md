@@ -11,7 +11,8 @@ gate at the end of each, and the Python engine kept as the reference until P5. S
 engine is the only one: the Python engine is deleted, and the benchmarks and fitting scripts call Rust.
 
 Decided so far: existing cards are left alone until someone re-analyzes them; Opus files, which symphonia
-can't decode, are decoded by the server and analyzed by Rust from the samples.
+can't decode, were decoded by the server and analyzed by Rust from the samples until the engine read Opus itself
+(2026-12-08, [Opus, ranges and probing](#opus-ranges-and-probing)).
 
 ## Status
 
@@ -34,9 +35,12 @@ engine-rs/
                      engine as a library")
   src/grid.rs        the DJ beat grid: each tracked beat moved onto its attack (an energy-ratio onset function at
                      sample resolution), a line fitted through them, more anchors where the tempo changes
-  src/decode.rs      audio bytes -> mono f32 (symphonia: WAV, FLAC, MP3, AAC/M4A, Ogg Vorbis; not Opus), with
-                     the M4A edit list honoured (symphonia ignores it), and MP3s whose ID3v2 tag has a
-                     compressed frame read past the tag (symphonia 0.5 refused them; 8 of FMA Keys' 695)
+  src/decode.rs      audio bytes -> mono f32 (symphonia: WAV, FLAC, MP3, AAC/M4A, Ogg Vorbis, and Opus in Ogg,
+                     WebM and Matroska through opus.rs), with the M4A edit list honoured (symphonia ignores
+                     it), and MP3s whose ID3v2 tag has a compressed frame read past the tag (symphonia 0.5
+                     refused them; 8 of FMA Keys' 695); decode_range (a stretch at the file's own rate and
+                     channels) and probe (rate, channels, length without decoding)
+  src/opus.rs        Opus packets -> f32 at 48 kHz (the opus-decoder crate), with OpusHead's pre-skip and gain
   src/resample.rs    our own rational-ratio Kaiser-sinc resampler, shaped like soxr HQ
   src/mix.rs         loudness (LUFS, loudness range, true peak) and mix measurements (third-octave balance,
                      stereo width) from the decoded file at its own rate and channels, fed packet by packet
@@ -63,13 +67,15 @@ engine-rs/
                      depend on them
   src/detmath.rs     sin, cos, pow, ... for the whole binary, from the pure-Rust libm crate
   src/lib.rs         load(bytes), signals(y), analyze(y) and card_json(y); a small C interface for the
-                     WebAssembly build (tastr_signals, tastr_card) and the benchmarks (tastr_bench)
+                     WebAssembly build (tastr_signals, tastr_card), the benchmarks (tastr_bench), and
+                     decoding without a card (tastr_decode_range, tastr_probe)
   src/bench.rs       the steps the benchmarks call on their own inputs (spectrograms, chroma, drum loops)
   src/main.rs        `tastr-engine <file> [out dir]`: the native build as a command; writes every output as
                      <name>.f32 plus manifest.json ({name: [rows, cols]}). `rhythm`, `chroma` and `ward`
                      subcommands run one step on a .f32 input, to compare it with librosa on the same input;
                      `card <file> <out.json> [beats per bar]` writes the whole card; `dj <file> [beats
-                     per bar]` prints the DJ result as JSON
+                     per bar]` prints the DJ result as JSON; `range <file> <start> <end|end> <out.f32>` and
+                     `probe <file>` decode a stretch or read the length
   run-wasm.mjs       the same through the WebAssembly build, under Node
   .cargo/config.toml WebAssembly SIMD on (same bits, faster)
 tests/test_rust_engine.py   native vs WebAssembly bit for bit; every signal, beats, chroma and Ward vs librosa
@@ -136,6 +142,45 @@ licence notes.
   A 4-minute track took 4.4 s against 5.0 s for the whole card (one core, release build, 2026-11-21); most of
   the time is the shared signals (HPSS, CQT) both need.
 
+## Opus, ranges and probing
+
+Added 2026-12-08, so a program using the engine needs no ffmpeg for the formats music sites send.
+
+- **Opus.** symphonia 0.6.1 demuxes Opus from Ogg and (with its `mkv` feature) WebM and Matroska, and hands
+  out the packets with the stream's OpusHead header, but has no Opus decoder (a pure-Rust one is an open pull
+  request there). `opus.rs` decodes the packets with the `opus-decoder` crate (pure Rust, no `unsafe`, MIT OR
+  Apache-2.0) at 48 kHz, drops the header's pre-skip (symphonia leaves it to the decoder) and applies its output
+  gain. The crate as published decodes at only about three times real time (54 s for a 3-minute stereo song,
+  against 1.5 s for libopus): its inverse MDCT does a plain DFT and computes a sine and a cosine for every term.
+  The engine's own builds use a copy in `vendor/opus-decoder` (`[patch.crates-io]` in `Cargo.toml`) that
+  computes those tables once per size, with the same formula, so the output is bit for bit the same and a
+  3-minute song decodes in 7.2 s (25 times real time). crates.io ignores the patch, so a program that takes the
+  engine from there gets the slower original. The DFT is still the bulk of the time; a real FFT in the crate
+  would be the next step. A packet the decoder refuses is concealed (its packet loss concealment), so the audio after it keeps its
+  time. Ogg's last page trims the padding at the end; WebM's end padding (Matroska's `DiscardPadding`, which
+  symphonia doesn't pass on) stays, at most one packet. Opus in MP4 is refused: symphonia's MP4 reader lost the
+  start of the track in a test file, and no site we fetch from sends it.
+- **Checked against libopus** (ffmpeg 6.1.1 with `-c:a libopus`) on files ffmpeg made from tones, pink noise
+  and beeps: stereo 24, 64, 128 and 160 kbit/s in WebM, Ogg and Matroska, mono 24 and 32 kbit/s, and SILK
+  (VoIP mode) at 16 kbit/s. Every sample is within 3.05e-5 (one 16-bit step) of libopus, at the same offset; the
+  lengths match exactly for Ogg and differ only by the end padding for WebM.
+- **Native vs WebAssembly:** the decoded audio, the stretch from `range`, `probe` and the whole card were
+  byte-identical on all those files, and on MP3, AAC, Vorbis (Ogg and WebM) and FLAC in Matroska.
+- **Files read before are unchanged:** the signals' fingerprint and the card for MP3 (44.1 and 48 kHz), AAC,
+  Vorbis, FLAC and WAV are the same bits as before the change, so no stage version moved.
+- **`decode_range(bytes, start, end)`** gives the frames from `start` to `end` seconds (or to the end) at the
+  file's own rate and channels, interleaved, with the same trims as a whole decode (MP3 gapless, the M4A edit
+  list, Opus pre-skip). It decodes from the start of the file (simple and sample-exact; no seeking yet) and
+  keeps only the range, so a stretch near the end of a three-hour file costs the decoding time but not the
+  memory. For Opus that is about 2.4 s per minute of audio before the stretch's end (with the patched decoder).
+  Mixed down, the whole range is exactly the samples `decode` gives.
+- **`probe(bytes)`** adds up the packets' durations without decoding them: Opus from each packet's TOC byte,
+  the rest from the demuxer's durations less MP3's declared delay and padding and the M4A edit, decoding only
+  packets that come without a duration (Matroska's other codecs). It matched the decoded length exactly for
+  WAV, FLAC, MP3, AAC and Ogg Opus, and was 7 ms short for Ogg Vorbis.
+- **Size:** the WebAssembly file grew from 7.31 MB to 7.73 MB (the Opus decoder, the Matroska demuxer and the
+  new calls), release build.
+
 ## How the two builds stay identical
 
 - **One implementation of every maths function.** Rust's `f64::sin()` calls the C library: glibc on a Linux
@@ -152,6 +197,10 @@ licence notes.
   in a set order, so SIMD (on with `+simd128` for WebAssembly, SSE2 natively) can't change the result.
 - **Checked, not assumed.** The test decodes WAV, MP3, AAC, Vorbis and FLAC through both builds and compares
   the bytes of the audio, harmonic and percussive parts.
+- **Opus too.** The `opus-decoder` crate's float maths runs in a fixed order with no run-time SIMD choice, its
+  sines and cosines come from `detmath.rs` like symphonia's, and it rounds its output to 16 bits. The tests
+  workflow encodes Opus in Ogg and WebM at test time and compares the native and WebAssembly builds on it (the
+  decoded stretch, the length and the whole card), byte for byte.
 
 ## What P0 measured (2026-10-31)
 

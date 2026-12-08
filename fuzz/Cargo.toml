@@ -16,6 +16,10 @@ tastr-engine = { path = ".." }
 [workspace]
 members = ["."]
 
+# The same patched decoder as the engine's own builds (../vendor/opus-decoder/README.md).
+[patch.crates-io]
+opus-decoder = { path = "../vendor/opus-decoder" }
+
 [[bin]]
 name = "decode"
 path = "fuzz_targets/decode.rs"

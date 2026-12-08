@@ -25,10 +25,11 @@ required-features = ["decode"]
 default = ["decode"]
 # Audio file decoding (Symphonia, MPL-2.0). Callers that decode themselves can turn it off and use
 # dj::analyze_pcm or analyze().
-decode = ["dep:symphonia"]
+decode = ["dep:symphonia", "dep:opus-decoder"]
 
 [dependencies]
-symphonia = { optional = true, version = "0.6", default-features = false, features = ["wav", "pcm", "mp3", "flac", "ogg", "vorbis", "isomp4", "aac", "id3v1", "id3v2", "ape"] }
+symphonia = { optional = true, version = "0.6", default-features = false, features = ["wav", "pcm", "mp3", "flac", "ogg", "vorbis", "isomp4", "aac", "mkv", "id3v1", "id3v2", "ape"] }
+opus-decoder = { optional = true, version = "0.1.1" }
 rustfft = "6"
 libm = "0.2"
 miniz_oxide = "0.9"
@@ -40,3 +41,13 @@ codegen-units = 1
 # Unwind, not abort, so the C interface (src/lib.rs, ffi) can turn a panic into an error code instead of taking
 # down the program that loaded the library. The WebAssembly target always aborts on a panic.
 panic = "unwind"
+
+[dev-dependencies]
+# Tests only: encodes the Opus the decoder tests read (no audio files in the repository).
+opus-rs = "0.1"
+
+# The engine's own builds (and the release files) use a patched copy of opus-decoder that decodes about 7.5 times
+# faster with the same output (vendor/opus-decoder/README.md). crates.io ignores this section, so the published
+# crate gets the original.
+[patch.crates-io]
+opus-decoder = { path = "vendor/opus-decoder" }
