@@ -156,7 +156,10 @@ Added 2026-12-08, so a program using the engine needs no ffmpeg for the formats 
   computes those tables once per size, with the same formula, so the output is bit for bit the same and a
   3-minute song decodes in 7.2 s (25 times real time). crates.io ignores the patch, so a program that takes the
   engine from there gets the slower original. The DFT is still the bulk of the time; a real FFT in the crate
-  would be the next step. A packet the decoder refuses is concealed (its packet loss concealment), so the audio after it keeps its
+  would be the next step. The copy also lets packets over 1500 bytes through (the crate refused them, though Opus
+  limits only each frame, to 1275 bytes), and the engine refuses Opus with more than two channels, since the
+  crate's multistream decoder doesn't parse Opus's self-delimiting framing. A packet the decoder refuses is
+  concealed (its packet loss concealment, for as long as the packet's own TOC says), so the audio after it keeps its
   time. Ogg's last page trims the padding at the end; WebM's end padding (Matroska's `DiscardPadding`, which
   symphonia doesn't pass on) stays, at most one packet. Opus in MP4 is refused: symphonia's MP4 reader lost the
   start of the track in a test file, and no site we fetch from sends it.

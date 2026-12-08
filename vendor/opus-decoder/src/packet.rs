@@ -1,7 +1,10 @@
 use crate::Error;
 
 pub(crate) const MAX_FRAMES: usize = 48;
-pub(crate) const MAX_PACKET_SIZE: usize = 1500;
+// Patched for the Tastr engine (../../README.md): was 1500, a network MTU, which refused valid packets of several
+// frames at high bitrates. RFC 6716 limits each frame to 1275 bytes (checked below), not the packet.
+pub(crate) const MAX_PACKET_SIZE: usize = MAX_FRAMES * (MAX_FRAME_BYTES + 2) + 2;
+pub(crate) const MAX_FRAME_BYTES: usize = 1275;
 pub(crate) const MAX_DURATION_SAMPLES_48K: usize = 5760; // 120 ms @ 48 kHz
 
 #[derive(Debug, Clone, Copy)]
@@ -155,6 +158,11 @@ pub(crate) fn parse_packet(packet: &[u8]) -> Result<ParsedPacket<'_>, Error> {
         }
         _ => return Err(Error::BadPacket),
     };
+
+    // Patched for the Tastr engine: RFC 6716 section 3.4 [R2], no frame is longer than 1275 bytes.
+    if frames[..frame_count].iter().any(|f| f.len() > MAX_FRAME_BYTES) {
+        return Err(Error::BadPacket);
+    }
 
     let total_samples_48k = samples_per_frame_48k.saturating_mul(frame_count);
     if total_samples_48k > MAX_DURATION_SAMPLES_48K {

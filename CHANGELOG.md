@@ -7,14 +7,14 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
 ## Unreleased
 
 - The decoder reads Opus, in Ogg (`.opus`, `.ogg`), WebM and Matroska (`.webm`, `.mka`), the format YouTube and
-  SoundCloud send. symphonia demuxes it (now with its `mkv` feature) and the pure-Rust `opus-decoder` crate (MIT
-  OR Apache-2.0) decodes it at 48 kHz, with the stream's pre-skip and output gain applied. Its samples are within
-  one 16-bit step of libopus and line up with it sample for sample, and the native and WebAssembly builds give
-  the same bits. Opus in MP4 is still refused. Files the engine read before decode exactly as before, so no stage
-  version changes; Opus files now get cards from `load`, `tastr_card` and `analyze_file`, mix measurements
-  included. The engine's own builds use a patched copy of the crate (`vendor/opus-decoder`) that decodes about
-  7.5 times faster with the same output: a 3-minute song in about 7 s. The WebAssembly file grows by about
-  0.4 MB.
+  SoundCloud send. symphonia demuxes it (now with its `mkv` feature) and the pure-Rust `opus-decoder` crate (MIT OR
+  Apache-2.0) decodes it at 48 kHz, with the stream's pre-skip and output gain applied. Its samples are within one
+  16-bit step of libopus and line up with it sample for sample, and the native and WebAssembly builds give the same
+  bits. Opus in MP4 and Opus with more than two channels (surround) are refused. Files the engine read before decode
+  exactly as before, so no stage version changes; Opus files now get cards from `load`, `tastr_card` and
+  `analyze_file`, mix measurements included. The engine's own builds use a patched copy of the crate
+  (`vendor/opus-decoder`) that decodes about 7.5 times faster with the same output: a 3-minute song in about 7 s.
+  The WebAssembly file grows by about 0.4 MB.
 - `decode::decode_range` and the C interface's `tastr_decode_range` decode a stretch of a file (from a start to an
   end in seconds) at its own rate and channels, with the same trims as a whole decode, keeping only that stretch
   while decoding. Read the samples with `tastr_pcm_ptr`, `tastr_pcm_rate` and `tastr_pcm_channels`;

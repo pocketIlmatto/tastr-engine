@@ -647,6 +647,43 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_short_packet_is_concealed_for_its_own_length() {
+        let pcm = ta::signal(2.0, 2);
+        let (mut packets, pre_skip) = ta::encode(&pcm, 2);
+        let good = decode_range(ta::webm(&packets, 2, pre_skip), 0.0, None).unwrap();
+        // 10 ms (two 5 ms frames) where 20 ms packets came before; the decoder refuses it (odd payload).
+        packets[50] = vec![(29 << 3) | 1, 1, 2, 3];
+        let bad = decode_range(ta::webm(&packets, 2, pre_skip), 0.0, None).unwrap();
+        assert_eq!(bad.frames(), good.frames() - 480);
+        assert_eq!(bad.samples[..48 * 960 * 2], good.samples[..48 * 960 * 2]);
+    }
+
+    #[test]
+    fn packets_over_1500_bytes_decode() {
+        // 60 ms packets at 400 kbit/s are about 3,000 bytes: three frames, each under Opus's 1,275-byte limit.
+        let pcm = ta::signal(2.0, 2);
+        let (packets, pre_skip) = ta::encode_with(&pcm, 2, 2880, 400_000);
+        assert!(packets.iter().any(|p| p.len() > 1500), "{}", packets.iter().map(Vec::len).max().unwrap_or(0));
+        for file in [ta::ogg(&packets, 2, pre_skip, 96_000), ta::webm(&packets, 2, pre_skip)] {
+            let d = decode_range(file, 0.0, None).unwrap();
+            let e = error_at(&d.samples, &pcm, 2, 0);
+            assert!(e < 0.1, "error {e}");
+        }
+    }
+
+    #[test]
+    fn surround_opus_is_refused() {
+        let pcm = ta::signal(0.5, 2);
+        let (packets, _) = ta::encode(&pcm, 2);
+        let mut head = ta::opus_head(2, 312);
+        head[9] = 6;
+        head[18] = 1;
+        head.extend_from_slice(&[4, 2, 0, 4, 1, 2, 3, 5]);
+        let e = decode(ta::webm_with_head(&packets, 6, &head)).err().unwrap_or_default();
+        assert!(e.contains("more than two channels"), "{e}");
+    }
+
+    #[test]
     fn a_bad_opus_header_is_an_error() {
         let pcm = ta::signal(0.5, 2);
         let (packets, _) = ta::encode(&pcm, 2);
@@ -654,6 +691,10 @@ mod tests {
         // reader passes it on to ours.
         assert!(decode(ta::ogg(&packets, 3, 312, 24_000)).is_err());
         let e = decode(ta::webm(&packets, 3, 312)).err().unwrap_or_default();
+        assert!(e.contains("more than two channels"), "{e}");
+        let mut head = ta::opus_head(2, 312);
+        head[8] = 0x10; // a version this decoder doesn't know
+        let e = decode(ta::webm_with_head(&packets, 2, &head)).err().unwrap_or_default();
         assert!(e.contains("bad Opus header"), "{e}");
     }
 

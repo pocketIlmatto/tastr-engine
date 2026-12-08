@@ -29,17 +29,22 @@ pub fn signal(seconds: f64, channels: usize) -> Vec<f32> {
 /// Opus packets of the signal and the encoder's pre-skip, with silence after the signal to flush the encoder
 /// (its lookahead), as encoders do.
 pub fn encode(pcm: &[f32], channels: usize) -> (Vec<Vec<u8>>, usize) {
+    encode_with(pcm, channels, FRAME, 96_000 * channels as i32)
+}
+
+/// As `encode`, with `frame` samples per packet (120 to 2880) at `bitrate` bits per second.
+pub fn encode_with(pcm: &[f32], channels: usize, frame: usize, bitrate: i32) -> (Vec<Vec<u8>>, usize) {
     let mut enc = OpusEncoder::new(RATE as i32, channels, Application::Audio).expect("encoder");
-    enc.bitrate_bps = 96_000 * channels as i32;
+    enc.bitrate_bps = bitrate;
     let pre_skip = enc.lookahead();
     let mut padded = pcm.to_vec();
-    let frames = (pcm.len() / channels + pre_skip).div_ceil(FRAME) * FRAME;
+    let frames = (pcm.len() / channels + pre_skip).div_ceil(frame) * frame;
     padded.resize(frames * channels, 0.0);
-    let mut out = vec![0u8; 4000];
+    let mut out = vec![0u8; 8000];
     let packets = padded
-        .chunks(FRAME * channels)
-        .map(|frame| {
-            let n = enc.encode(frame, FRAME, &mut out).expect("encode");
+        .chunks(frame * channels)
+        .map(|samples| {
+            let n = enc.encode(samples, frame, &mut out).expect("encode");
             out[..n].to_vec()
         })
         .collect();
@@ -67,10 +72,12 @@ pub fn ogg(packets: &[Vec<u8>], channels: usize, pre_skip: usize, frames: usize)
     tags.extend_from_slice(&0u32.to_le_bytes());
     ogg_page(&mut out, serial, 0, 0x02, 0, &opus_head(channels, pre_skip));
     ogg_page(&mut out, serial, 1, 0, 0, &tags);
+    let mut decoded = 0;
     for (i, p) in packets.iter().enumerate() {
         let last = i + 1 == packets.len();
+        decoded += crate::opus::packet_frames(p);
         // A granule position counts every decoded sample, pre-skip included.
-        let granule = if last { pre_skip + frames } else { (i + 1) * FRAME };
+        let granule = if last { pre_skip + frames } else { decoded };
         ogg_page(&mut out, serial, i as u32 + 2, if last { 0x04 } else { 0 }, granule as u64, p);
     }
     out
@@ -105,9 +112,14 @@ fn ogg_crc(b: &[u8]) -> u32 {
     crc
 }
 
-/// A WebM file as YouTube sends Opus: one track, a cluster every 10 seconds, one SimpleBlock per packet.
+/// A WebM file as YouTube sends Opus: one track, a cluster every 250 packets, one SimpleBlock per packet.
 pub fn webm(packets: &[Vec<u8>], channels: usize, pre_skip: usize) -> Vec<u8> {
-    let ms_per_packet = (FRAME * 1000 / RATE) as i64;
+    webm_with_head(packets, channels, &opus_head(channels, pre_skip))
+}
+
+/// As `webm`, with the given OpusHead as the track's codec private data.
+pub fn webm_with_head(packets: &[Vec<u8>], channels: usize, head: &[u8]) -> Vec<u8> {
+    let pre_skip = u16::from_le_bytes([head[10], head[11]]) as u64;
     let header = el(
         0x1A45DFA3,
         &[
@@ -133,8 +145,8 @@ pub fn webm(packets: &[Vec<u8>], channels: usize, pre_skip: usize) -> Vec<u8> {
             el(0x73C5, &uint(1)),
             el(0x83, &uint(2)),
             el(0x86, b"A_OPUS"),
-            el(0x63A2, &opus_head(channels, pre_skip)),
-            el(0x56AA, &uint((pre_skip as u64) * 1_000_000_000 / RATE as u64)),
+            el(0x63A2, head),
+            el(0x56AA, &uint(pre_skip * 1_000_000_000 / RATE as u64)),
             el(0x56BB, &uint(80_000_000)),
             audio,
         ]
@@ -142,12 +154,14 @@ pub fn webm(packets: &[Vec<u8>], channels: usize, pre_skip: usize) -> Vec<u8> {
     );
     let tracks = el(0x1654AE6B, &entry);
     let mut clusters = Vec::new();
-    for (c, chunk) in packets.chunks(500).enumerate() {
-        let start_ms = (c * 500) as i64 * ms_per_packet;
+    let mut at = 0; // samples
+    for chunk in packets.chunks(250) {
+        let start_ms = at * 1000 / RATE;
         let mut body = el(0xE7, &uint(start_ms as u64));
-        for (i, p) in chunk.iter().enumerate() {
+        for p in chunk {
             let mut block = vec![0x81]; // track 1
-            block.extend_from_slice(&((i as i64 * ms_per_packet) as i16).to_be_bytes());
+            block.extend_from_slice(&((at * 1000 / RATE - start_ms) as i16).to_be_bytes());
+            at += crate::opus::packet_frames(p);
             block.push(0x80); // keyframe
             block.extend_from_slice(p);
             body.extend(el(0xA3, &block));
