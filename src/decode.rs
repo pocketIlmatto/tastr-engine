@@ -599,7 +599,7 @@ mod tests {
     fn a_range_is_the_same_frames_as_the_whole_file() {
         let (_, ogg, webm) = opus_files(2);
         let mut tone = wav(8_000, 16_000);
-        for (i, v) in tone[44..].chunks_exact_mut(2).enumerate() {
+        for (i, v) in tone[44..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
             v.copy_from_slice(&((i % 100) as i16 * 300).to_le_bytes());
         }
         for file in [ogg, webm, tone] {
