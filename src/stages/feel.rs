@@ -352,7 +352,24 @@ pub fn feel(ctx: &Ctx, card: &Card) -> Option<Json> {
             Json::obj().with("tag", word).with("score", round_dec(0.5 + margin, 3)).with("swing", round_dec(s, 3)),
         );
     }
+    out.set("measured", measured(&v));
     Some(out)
+}
+
+/// The raw numbers the words came from, so a word can be explained and its edges checked against listeners.
+fn measured(v: &Inputs) -> Json {
+    let bars = |a: &Option<Accents>| match a {
+        Some(a) => Json::Arr(a.bar.iter().map(|&x| Json::Num(round_dec(x, 3))).collect()),
+        None => Json::Null,
+    };
+    let off = |a: &Option<Accents>| a.as_ref().map_or(Json::Null, |a| Json::Num(round_dec(a.offbeat, 3)));
+    Json::obj()
+        .with("loud_spread_db", v.loud_spread.map(|x| round_dec(x, 2)))
+        .with("section_contrast", v.contrast)
+        .with("beat_accents", bars(&v.accents))
+        .with("offbeat_accent", off(&v.accents))
+        .with("snare_accents", bars(&v.snare))
+        .with("snare_offbeat", off(&v.snare))
 }
 
 #[cfg(test)]
