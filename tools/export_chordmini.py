@@ -37,8 +37,15 @@ class _Storage:
 
 
 def _rebuild_tensor(storage, offset, size, stride, *_):
+    """The tensor's values, after checking that every element it addresses lies inside its storage (as_strided
+    itself doesn't check, so a bad checkpoint could otherwise read past the buffer)."""
+    size, stride = tuple(int(n) for n in size), tuple(int(s) for s in stride)
+    if offset < 0 or len(size) != len(stride) or any(n < 0 for n in size) or any(s < 0 for s in stride):
+        raise ValueError(f"bad tensor layout: offset {offset}, size {size}, stride {stride}")
+    if 0 not in size and offset + sum((n - 1) * s for n, s in zip(size, stride)) >= len(storage):
+        raise ValueError(f"tensor of size {size} runs past its storage of {len(storage)} values")
     item = storage.itemsize
-    return np.lib.stride_tricks.as_strided(storage[offset:], shape=tuple(size),
+    return np.lib.stride_tricks.as_strided(storage[offset:], shape=size,
                                            strides=tuple(s * item for s in stride)).copy()
 
 
