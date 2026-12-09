@@ -251,11 +251,9 @@ fn movement(v: &Inputs) -> Vec<(&'static str, f64)> {
     if let (Some(low), Some(perc)) = (v.low, v.perc) {
         let between = off.map_or(0.5, |o| 1.0 - ramp(o, 0.4, 0.9));
         let pace = ramp(felt, 50.0, 70.0) * (1.0 - ramp(felt, 125.0, 150.0));
-        let bonus = if v.is_half_time() { 0.1 } else { 0.0 };
-        out.push((
-            "stomping",
-            blend(&[ramp(low, 0.3, 0.55), ramp(pulse, 0.6, 0.9), ramp(perc, 0.3, 0.6), between, pace]) + bonus,
-        ));
+        let base = blend(&[ramp(low, 0.3, 0.55), ramp(pulse, 0.6, 0.9), ramp(perc, 0.3, 0.6), between, pace]);
+        // half time lifts a word that is already there; it never makes one
+        out.push(("stomping", if v.is_half_time() { base * 1.15 } else { base }));
     }
     // bouncy: lively off-beats or a swung beat, danceable, at an easy mid tempo
     if let Some(dance) = v.dance {
