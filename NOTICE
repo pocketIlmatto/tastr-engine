@@ -48,6 +48,9 @@ Fuzzing only (fuzz/, its own workspace; not part of the crate or its builds)
   libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA. It bundles LLVM's libFuzzer, under the University of Illinois/NCSA
   Open Source License.
 
+Tools only (tools/; not part of the crate or its builds)
+  tools/export_chordmini.py, which rebuilds src/models/chordmini.bin, uses NumPy: BSD-3-Clause.
+
 Not included
   The optional ADTOF drum model Tastr's server can use (CC BY-NC-SA) is not part of this crate; the engine
   only accepts its hits as input.

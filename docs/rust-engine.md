@@ -78,6 +78,8 @@ engine-rs/
                      `probe <file>` decode a stretch or read the length
   run-wasm.mjs       the same through the WebAssembly build, under Node
   .cargo/config.toml WebAssembly SIMD on (same bits, faster)
+  tools/export_chordmini.py  rebuilds src/models/chordmini.bin from ChordMini's checkpoint (numpy only; the
+                     file's format is in its docstring), so the chord weights can be checked against their source
 tests/test_rust_engine.py   native vs WebAssembly bit for bit; every signal, beats, chroma and Ward vs librosa
                             (tests/librosa_ref.py); cards vs tests/golden/; the bench steps on synthetic inputs
 tastr/engine/rust.py        the native library through ctypes (tastr_card, tastr_card_f32, tastr_bench), STAGES,
