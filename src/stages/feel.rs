@@ -244,7 +244,7 @@ fn movement(v: &Inputs) -> Vec<(&'static str, f64)> {
     // driving: a clear, steady, forward-pushing pulse at a fast felt tempo and high energy
     out.push((
         "driving",
-        blend(&[ramp(pulse, 0.6, 0.9), ramp(stab, 0.8, 0.95), ramp(energy, 0.45, 0.75), ramp(felt, 105.0, 135.0)])
+        blend(&[ramp(pulse, 0.6, 0.9), ramp(stab, 0.8, 0.95), ramp(energy, 0.45, 0.75), ramp(v.bpm, 105.0, 135.0)])
             * (0.6 + 0.4 * straight),
     ));
     // stomping: heavy beats, little between them, a low end, at a walking to mid tempo
@@ -260,7 +260,7 @@ fn movement(v: &Inputs) -> Vec<(&'static str, f64)> {
     // bouncy: lively off-beats or a swung beat, danceable, at an easy mid tempo
     if let Some(dance) = v.dance {
         let lift = off.map_or(v.swing_amount(), |o| ramp(o, 0.4, 0.9).max(v.swing_amount()));
-        let pace = ramp(felt, 75.0, 95.0) * (1.0 - ramp(felt, 130.0, 160.0));
+        let pace = ramp(v.bpm, 75.0, 95.0) * (1.0 - ramp(v.bpm, 130.0, 160.0));
         out.push(("bouncy", blend(&[lift, ramp(dance, 0.5, 0.8), ramp(energy, 0.35, 0.65), pace])));
     }
     // groovy: a clear pulse with a pocket (swing or off-beat play) and a bass to sit on

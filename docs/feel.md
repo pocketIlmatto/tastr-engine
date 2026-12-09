@@ -27,9 +27,9 @@ square root of the weakest, so a word needs every one of its signs and a part at
 
 | Word | Parts |
 | --- | --- |
-| driving | pulse clarity 0.6-0.9, tempo stability 0.8-0.95, energy 0.45-0.75, felt tempo 105-135 BPM; cut by swing |
-| stomping | low end 0.3-0.55, pulse clarity 0.6-0.9, percussiveness 0.3-0.6, little between the beats, felt tempo 50-125 BPM; +0.1 in half time |
-| bouncy | strong off-beats or a swung beat, danceability 0.5-0.8, energy 0.35-0.65, felt tempo 75-130 BPM |
+| driving | pulse clarity 0.6-0.9, tempo stability 0.8-0.95, energy 0.45-0.75, BPM 105-135; cut by swing |
+| stomping | low end 0.3-0.55, pulse clarity 0.6-0.9, percussiveness 0.3-0.6, little between the beats, felt tempo (half the BPM in half time) 50-125; +0.1 in half time |
+| bouncy | strong off-beats or a swung beat, danceability 0.5-0.8, energy 0.35-0.65, BPM 75-130 |
 | groovy | pulse clarity 0.5-0.8, tempo stability 0.8-0.93, off-beat play or swing, low end 0.2-0.4 |
 | robotic | tempo stability 0.93-0.99, pulse clarity 0.8-0.97, swing within half a point of 50%, confident swing read, little spread in loudness over the track (under 2-6 dB) |
 | flowing | low percussiveness, no clear pulse, soft attacks, fewer than 2-5 onsets a second, tonal sound |
