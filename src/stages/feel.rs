@@ -340,12 +340,8 @@ pub fn feel(ctx: &Ctx, card: &Card) -> Option<Json> {
         out.set("energy_level", Json::obj().with("tag", word).with("score", round_dec(score, 3)));
     }
 
-    let parts: Vec<f64> = [v.loud_spread.map(|d| ramp(d, 3.0, 9.0)), v.contrast.map(|c| ramp(c, 0.15, 0.35))]
-        .into_iter()
-        .flatten()
-        .collect();
-    if !parts.is_empty() {
-        let s = mean(&parts);
+    if let Some(d) = v.loud_spread {
+        let s = ramp(d, 5.0, 10.0);
         let (word, margin) = if s >= 0.5 { ("swinging", s - 0.5) } else { ("steady", 0.5 - s) };
         out.set(
             "energy_shape",

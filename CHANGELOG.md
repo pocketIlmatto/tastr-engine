@@ -9,7 +9,7 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
 - The `tags` stage (0.3.0) adds feel words in `extras["tags.feel"]`, apart from the vibe tags: `movement` scores
   for driving, stomping, bouncy, groovy, robotic and flowing, a `perceived_tempo` (slow, medium or fast, counting a
   half-time backbeat as half the BPM), an `energy_level` (low, medium or high) and an `energy_shape` (steady or
-  swinging). Read from the card's pulse clarity, tempo stability, swing, low end, loudness range, energy curve and
+  swinging), with `measured` holding the numbers behind them. Read from the card's pulse clarity, tempo stability, swing, low end, loudness range, energy curve and
   the strength of each beat of the bar in the onset envelope ([docs/feel.md](docs/feel.md)). `card.tags` and
   `tags.vibe_scores` are unchanged.
 - The decoder reads Opus, in Ogg (`.opus`, `.ogg`), WebM and Matroska (`.webm`, `.mka`), the format YouTube and
