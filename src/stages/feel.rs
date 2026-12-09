@@ -18,7 +18,7 @@ const FAST_FROM: f64 = 125.0;
 const LOW_BELOW: f64 = 0.4;
 const HIGH_FROM: f64 = 0.62;
 /// A track whose third beat hits this many times harder than its second and fourth is in half time.
-const HALF_TIME_RATIO: f64 = 1.4;
+const HALF_TIME_RATIO: f64 = 1.17;
 /// Half time is only read on tracks at least this fast: a slower track's backbeat is its own tempo.
 const HALF_TIME_MIN_BPM: f64 = 110.0;
 /// Fewer beats than this and the accent pattern isn't read.
