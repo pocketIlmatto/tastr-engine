@@ -42,9 +42,9 @@ const FRAME_SECONDS: f64 = 0.186;
 const BAND_K: std::ops::RangeInclusive<i32> = -16..=12;
 pub const N_BANDS: usize = 29;
 
-/// The reference the tonal balance is read against: third-octave levels falling this much per octave. Provisional
-/// (see docs/audio-terms.md); to be refitted from a library of finished masters.
-pub const REFERENCE_TILT_DB_PER_OCTAVE: f64 = -1.5;
+/// The reference the tonal balance is read against: third-octave levels falling this much per octave. The median
+/// tilt of 430 finished masters from a dance-leaning library (docs/engine-report.md, "Mix: reference tilt").
+pub const REFERENCE_TILT_DB_PER_OCTAVE: f64 = -1.7;
 /// The tilt is fitted over the bands from 63 Hz to 10 kHz, where most mixes have their energy.
 const TILT_FROM_HZ: f64 = 60.0;
 const TILT_TO_HZ: f64 = 10_500.0;

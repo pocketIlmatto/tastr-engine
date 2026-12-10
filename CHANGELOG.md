@@ -4,6 +4,14 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
+## Unreleased
+
+- The `mix` stage (0.2.1) reads the tonal balance against a reference tilt of -1.7 dB per octave instead of the
+  provisional -1.5: the median tilt of 430 finished masters, most of them dance and electronic
+  ([docs/engine-report.md](docs/engine-report.md#mix-reference-tilt)). `balance_db` and the balance notes move
+  with it, by up to 0.7 dB: the low region's median goes from -1.4 to -2.1 dB, the high region's from -2.3 to
+  -1.6. `tilt_db_per_octave` and `bands_db` are unchanged.
+
 ## 0.8.0
 
 - The `tags` stage (0.3.0) adds feel words in `extras["tags.feel"]`, apart from the vibe tags: `movement` scores

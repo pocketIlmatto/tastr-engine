@@ -124,10 +124,10 @@ before it is mixed to mono and resampled. Its numbers go in the card's `extras["
   Hann-windowed FFT frames of about 0.19 s, counting only the frames that pass the integrated loudness's gates
   (the loud parts). `bands_db` is each band's level against the total, `tilt_db_per_octave` the fitted slope
   from 63 Hz to 10 kHz, and `balance_db` the mean level of four regions (low below 150 Hz, low_mid to 1.5 kHz,
-  high_mid to 6 kHz, high above) against a reference line falling 1.5 dB per octave, placed so the fitted bands
+  high_mid to 6 kHz, high above) against a reference line falling 1.7 dB per octave, placed so the fitted bands
   average zero against it. A region 2 dB or more off the line gets a note ("Bass heavy by 3.1 dB"). The reference
-  is provisional: it should be refitted from a set of finished masters, and the notes read as "against this
-  reference", not as a verdict.
+  is the median tilt of 430 finished masters, most of them dance and electronic (docs/engine-report.md, "Mix:
+  reference tilt"), so the notes read as "against this reference", not as a verdict.
 - **Stereo width** (`width`): per region, the side's share of the power, side / (mid + side) with mid
   (L+R)/2 and side (L-R)/2: 0 is mono, about 0.5 unrelated left and right, 1 all side (out of phase). Wide lows
   (above 0.2) get a note, since they thin out when played in mono. `correlation` is (mid - side) / (mid + side)
