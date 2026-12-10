@@ -306,6 +306,54 @@ MTG-Jamendo). A guitar strum is as sharp in the percussive part as a drum hit, s
 strummed acoustic music. Pitch stability follows the strongest peak, so in a full mix it also drops when the
 loudest instrument changes, not only when a note bends.
 
+## Mix: reference tilt
+
+The mix stage reads each region's level (`balance_db`) against a straight reference line through the third-octave
+spectrum, and notes a region 2 dB or more off it. The line's slope was a provisional -1.5 dB per octave. Mix 0.2.1
+sets it to **-1.7**, the median measured tilt (`tilt_db_per_octave`, the same fit from 63 Hz to 10 kHz) of a
+library of finished masters, rounded to 0.1 because the spread is wide.
+
+- **Measured on:** 430 tracks from one person's library of released singles (FLAC, AAC, a few MP3s), every file
+  in it; all 430 gave a card. Mostly dance and electronic (house, melodic techno, afro house, drum & bass,
+  garage), some pop, indie and hip hop, and some artists appear many times, so this is a reference for
+  dance-leaning commercial masters rather than for all music. No audio or file names leave the machine; only the
+  numbers below.
+
+| Tilt, dB per octave | n | p10 | 25% | median | 75% | p90 |
+|---|---|---|---|---|---|---|
+| All tracks | 430 | -2.71 | -2.14 | -1.72 | -1.33 | -0.98 |
+
+By genre tag the medians run from about -0.9 (tagged electronic beat tape, 9 tracks) and -1.4 (dance, grime) to
+-2.1 (house), -2.4 (indie pop) and -2.8 (indie, 11 tracks): darker for band and singer-songwriter mixes,
+brighter for club and bass music.
+
+**Regions against the reference** (`balance_db`, dB; and how many tracks get a "heavy" or "light" note at 2 dB):
+
+| Region | reference | p10 | 25% | median | 75% | p90 | heavy | light |
+|---|---|---|---|---|---|---|---|---|
+| low | -1.5 | -4.52 | -3.04 | -1.38 | 0.39 | 1.70 | 7% | 40% |
+| low | **-1.7** | -5.25 | -3.77 | -2.11 | -0.34 | 0.97 | 5% | 52% |
+| low_mid | -1.5 | -1.22 | -0.38 | 0.49 | 1.44 | 2.60 | 17% | 4% |
+| low_mid | **-1.7** | -1.38 | -0.55 | 0.32 | 1.27 | 2.44 | 14% | 5% |
+| high_mid | -1.5 | -3.61 | -2.12 | -0.94 | 0.25 | 1.24 | 5% | 27% |
+| high_mid | **-1.7** | -3.24 | -1.75 | -0.57 | 0.61 | 1.61 | 8% | 23% |
+| high | -1.5 | -7.64 | -4.72 | -2.29 | -0.66 | 0.94 | 5% | 55% |
+| high | **-1.7** | -6.91 | -3.99 | -1.56 | 0.08 | 1.67 | 7% | 45% |
+
+With either reference, 86-87% of the tracks get at least one balance note.
+
+- **Thresholds unchanged.** The low and high regions spread about twice as wide as the mids (middle half 3.4 and
+  4.1 dB against 1.8 and 2.4), but their medians sit below zero, so a wider threshold per region would only hide
+  notes on one side. The skew comes from the regions, not the slope: `low` also averages the bands under 63 Hz
+  and `high` the bands over 10 kHz, which most masters roll off and which the tilt fit leaves out. Counting only
+  the bands inside the fit range, the region medians are -0.0 (low), 0.3 (low_mid), -0.6 (high_mid) and 0.3
+  (high).
+
+**Still open:** "Light in the bass" (52%) and "Dark top" (45%) fire on about half of finished masters. Either
+the end regions should be measured inside the fit range, or each region should be read against this library's
+median instead of the straight line; then the threshold per region can be set from the spread (for example, the
+outer 10% on each side). Re-measure on a mixed-genre catalogue too.
+
 ## Chords
 
 Suggestions 0.6.0 replaces the per-bar chord templates (mean chroma of the bar against 24 major and minor triads)
