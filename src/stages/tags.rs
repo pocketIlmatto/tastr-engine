@@ -1,4 +1,4 @@
-//! Vibe tags: rules over core numbers and features (docs/vibes.md).
+//! Vibe tags: rules over core numbers and features (docs/vibes.md), and the feel words (feel.rs, docs/feel.md).
 
 use super::Ctx;
 use crate::card::Card;
@@ -135,8 +135,11 @@ pub fn vibe_scores(bpm: Option<f64>, mode: Option<&str>, energy: Option<f64>, ca
     out.0
 }
 
-pub fn run(_ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
+pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
     tag(card);
+    if let Some(feel) = super::feel::feel(ctx, card) {
+        card.extras.set("tags.feel", feel);
+    }
     Ok(())
 }
 

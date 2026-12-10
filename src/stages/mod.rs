@@ -2,6 +2,7 @@
 //! over one shared set of signals, each writing its part of the card.
 
 pub mod core;
+pub mod feel;
 pub mod mix;
 pub mod sections;
 pub mod suggestions;
@@ -121,7 +122,7 @@ type StageFn = fn(&mut Ctx, &mut Card) -> Result<(), String>;
 const STAGES: [(&str, &str, &[&str], StageFn); 6] = [
     ("core", "0.9.1", &[], core::run),
     ("sections", "0.2.0", &["core"], sections::run),
-    ("tags", "0.2.0", &["core", "sections"], tags::run),
+    ("tags", "0.3.0", &["core", "sections"], tags::run),
     ("suggestions", "0.6.0", &["core", "sections", "tags"], suggestions::run),
     ("views", "0.2.0", &[], views::run),
     ("mix", "0.2.0", &[], mix::run),
