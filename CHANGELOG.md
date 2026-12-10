@@ -4,7 +4,7 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
-## Unreleased
+## 0.8.0
 
 - The `tags` stage (0.3.0) adds feel words in `extras["tags.feel"]`, apart from the vibe tags: `movement` scores
   for driving, stomping, bouncy, groovy, robotic and flowing, a `perceived_tempo` (slow, medium or fast, counting a
