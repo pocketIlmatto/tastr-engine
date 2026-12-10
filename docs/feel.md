@@ -58,5 +58,15 @@ WebAssembly builds give the same bytes.
 
 ## Checking it
 
-The words are checked by ear: a page lists a track's words and its listener marks each right or wrong. Results and
-the edges they moved go below.
+The edges are first picks, set by reading the numbers of 23 real tracks (dnb, dubstep, hip-hop, house and techno,
+rock and pop, ambient, acoustic, classical; no jazz) and by synthetic loops. No listener has marked the words yet.
+What the numbers showed:
+
+- Energy shape first used the sections' energy spread as well. Those energies are scaled to the track, so the spread
+  was near 0.3 for everything and 21 of 23 tracks read `swinging`. Loudness spread alone gives 14 swinging and 9
+  steady, with the steady ones the level, mid-tempo pop and soul tracks.
+- Half time is the least reliable word. Over the snare band the strongest beat of the bar is a kick as often as a
+  snare, so a four-on-the-floor track can show the same ratio as a half-time one. At the 1.17 edge it flags 7 of 23,
+  right on a dubstep track and a one-drop reggae track, probably wrong on a techno and a house track. Treat
+  `half_time` as a hint until listeners' marks say where the edge goes, or a better snare detector replaces it.
+- A BPM the core stage reads at double speed (a ballad at 146) is not fixed here: the feel words use the BPM as given.
