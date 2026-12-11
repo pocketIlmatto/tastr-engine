@@ -119,17 +119,6 @@ pub fn webm(packets: &[Vec<u8>], channels: usize, pre_skip: usize) -> Vec<u8> {
 
 /// As `webm`, with the given OpusHead as the track's codec private data.
 pub fn webm_with_head(packets: &[Vec<u8>], channels: usize, head: &[u8]) -> Vec<u8> {
-    webm_full(packets, channels, head, None)
-}
-
-/// As `webm`, with a Cues element (before the clusters) that has a cue point for each cluster, as YouTube's files
-/// have (after theirs, found through a SeekHead). `shift` is added to each cue's cluster position (0 for a good
-/// file; anything else points the cues at the wrong place).
-pub fn webm_with_cues(packets: &[Vec<u8>], channels: usize, pre_skip: usize, shift: u64) -> Vec<u8> {
-    webm_full(packets, channels, &opus_head(channels, pre_skip), Some(shift))
-}
-
-fn webm_full(packets: &[Vec<u8>], channels: usize, head: &[u8], cues_shift: Option<u64>) -> Vec<u8> {
     let pre_skip = u16::from_le_bytes([head[10], head[11]]) as u64;
     let header = el(
         0x1A45DFA3,
@@ -165,11 +154,9 @@ fn webm_full(packets: &[Vec<u8>], channels: usize, head: &[u8], cues_shift: Opti
     );
     let tracks = el(0x1654AE6B, &entry);
     let mut clusters = Vec::new();
-    let mut starts = Vec::new(); // (cluster start in ms, its offset in `clusters`)
     let mut at = 0; // samples
     for chunk in packets.chunks(250) {
         let start_ms = at * 1000 / RATE;
-        starts.push((start_ms as u64, clusters.len() as u64));
         let mut body = el(0xE7, &uint(start_ms as u64));
         for p in chunk {
             let mut block = vec![0x81]; // track 1
@@ -181,24 +168,7 @@ fn webm_full(packets: &[Vec<u8>], channels: usize, head: &[u8], cues_shift: Opti
         }
         clusters.extend(el(0x1F43B675, &body));
     }
-    let before = [info, tracks].concat();
-    let cues = cues_shift.map_or(Vec::new(), |shift| {
-        // Cluster positions count from the start of the segment's body, so they depend on the size of the Cues
-        // element itself: written with fixed 8-byte numbers, its size is known before the positions are.
-        let cues = |base: u64| {
-            let points: Vec<u8> = starts
-                .iter()
-                .flat_map(|&(ms, pos)| {
-                    let track = [el(0xF7, &uint(1)), el(0xF1, &(base + pos + shift).to_be_bytes())].concat();
-                    el(0xBB, &[el(0xB3, &ms.to_be_bytes()), el(0xB7, &track)].concat())
-                })
-                .collect();
-            el(0x1C53BB6B, &points)
-        };
-        let size = cues(0).len() as u64;
-        cues(before.len() as u64 + size)
-    });
-    let segment = el(0x18538067, &[before, cues, clusters].concat());
+    let segment = el(0x18538067, &[info, tracks, clusters].concat());
     [header, segment].concat()
 }
 

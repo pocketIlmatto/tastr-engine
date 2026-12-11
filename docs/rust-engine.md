@@ -179,16 +179,17 @@ Added 2026-12-08, so a program using the engine needs no ffmpeg for the formats 
   whole file. Other codecs decode from the start of the file (sample-exact; they decode fast enough that it costs
   little), and mixed down the range is exactly the samples `decode` gives.
 - **Opus ranges seek.** Decoding Opus from the start costs about 2.4 s per minute of audio before the stretch
-  (with the patched decoder), so an Opus range that starts 2 s or more into the file seeks instead: symphonia's
-  seek to 250 ms before the start (Ogg bisects its pages; WebM uses its Cues, or reads the blocks without
-  decoding them), then a fresh decoder that settles over the 80 ms pre-roll RFC 7845 asks for, which is dropped
-  with the rest before the start. The first packet's place comes from its timestamp, counted from the first
-  packet's: exact in Ogg, whole milliseconds in WebM (exact for the 20 ms packets music sites send). If the seek
-  fails or lands too late for the pre-roll, the range decodes from the start as before. A seeked range has the
-  same frames at the same places as the whole decode, and its samples are within about 1e-3 of the peak, not
-  the same bits (the decoder's state differs). A 30 s stretch near the end of a 30-minute Opus file took 1.2 s
-  (Ogg) and 2.1 s (WebM) instead of 85 s and 96 s on a cloud machine, largest difference 2.8e-4. Ranges starting
-  before 2 s still decode from the start and are the same bits as before.
+  (with the patched decoder), so an Opus range that starts 2 s or more into the file reads the packets before it
+  without decoding them, counting each one's frames from its table of contents (a 30-minute file's take about
+  0.05 s), and starts a fresh decoder at the last packet 500 ms or more before the start. Those 500 ms let the
+  decoder settle and are dropped with the rest before the start. RFC 7845 asks for at least 80 ms, but on the
+  test signal 80 ms still left the samples 6% of the peak off a decode from the start, 160 ms 0.4%, 250 ms 0.02%
+  and 500 ms none. Counting frames is exact in Ogg and WebM alike; a first try with symphonia's seek placed
+  WebM stretches by the container's millisecond timestamps, and an ffmpeg-made file landed 1 ms off. If a
+  packet's length can't be read, the range decodes from the start as before. A 30 s stretch near the end of a
+  30-minute Opus file took 1.3 to 2.0 s instead of 85 to 96 s on a cloud machine, at most one 16-bit step
+  (3.05e-5) from the decode from the start, and mostly the same bits. Ranges starting before 2 s still decode
+  from the start and are the same bits as before.
 - **`probe(bytes)`** adds up the packets' durations without decoding them: Opus from each packet's TOC byte,
   the rest from the demuxer's durations less MP3's declared delay and padding and the M4A edit, decoding only
   packets that come without a duration (Matroska's other codecs). It matched the decoded length exactly for

@@ -7,11 +7,12 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
 ## Unreleased
 
 - `decode_range` (and `tastr_decode_range`, the CLI's `range`) seeks in Opus files instead of decoding everything
-  before the stretch: a 30 s stretch near the end of a 30-minute file decodes in about 1–2 s instead of 85–96 s,
-  and the cost no longer grows with how far in the stretch is. A seeked stretch (one starting 2 s or more into an
-  Opus file) has the same frames at the same places as before, with samples within about 1e-3 of the peak of a
-  decode from the start rather than the same bits. Other codecs, and Opus stretches starting earlier, are
-  unchanged. Cards are unchanged.
+  before the stretch: it counts the packets' frames without decoding them and starts decoding 500 ms before the
+  stretch. A 30 s stretch near the end of a 30-minute file decodes in about 1.3–2 s instead of 85–96 s, and the
+  cost no longer grows with how far in the stretch is. A seeked stretch (one starting 2 s or more into an Opus
+  file) has the same frames at the same places as before, with samples at most one 16-bit step from a decode
+  from the start (mostly the same bits). Other codecs, and Opus stretches starting earlier, are unchanged. Cards
+  are unchanged.
 - `probe` (and `tastr_probe`, the CLI's `probe`) adds `"seeks"`: true when `decode_range` seeks in the file (Opus),
   so a caller can decode stretches far apart one by one instead of in one run from the start.
 
