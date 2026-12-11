@@ -6,8 +6,8 @@
 (`wasm32-unknown-unknown`), `cargo clippy` with warnings as errors, `cargo test --lib`, and
 `cargo publish --dry-run`, which checks that the files crates.io would get build on their own. A last step writes
 Opus files made at test time (Ogg and WebM, mono and stereo) and checks that the native program and the
-WebAssembly build (through `run-wasm.mjs`) give the same bytes on them: the card, a decoded stretch and the
-length. Its job, `test`, is a required check on `main`.
+WebAssembly build (through `run-wasm.mjs`) give the same bytes on them: the card, two decoded stretches (one
+from the start, one far enough in to seek) and the length. Its job, `test`, is a required check on `main`.
 
 Run the same locally before pushing:
 

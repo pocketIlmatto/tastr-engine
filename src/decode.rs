@@ -5,6 +5,7 @@
 //! without decoding it (`probe`). Opus, which symphonia demuxes but can't decode, goes through opus.rs.
 
 use std::io::Cursor;
+use std::sync::Arc;
 
 use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
@@ -13,6 +14,7 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::packet::Packet;
 use symphonia::core::units::TimeBase;
 
 use crate::opus;
@@ -44,6 +46,9 @@ pub struct Probe {
     pub sr: u32,
     pub channels: usize,
     pub seconds: f64,
+    /// Whether `decode_range` seeks in this file (Opus) for a range starting SEEK_FROM seconds or more in, so a
+    /// stretch far in costs about what one at the start does. Otherwise it decodes from the start of the file.
+    pub seeks: bool,
 }
 
 pub fn decode(bytes: Vec<u8>) -> Result<Decoded, String> {
@@ -104,7 +109,12 @@ struct Source {
 
 impl Source {
     fn open(bytes: Vec<u8>) -> Result<Source, String> {
-        let edit = mp4_edit(&bytes);
+        Source::open_shared(Shared(Arc::new(bytes)))
+    }
+
+    /// Opens the file without copying it, so it can be opened again (a range that can't seek starts over).
+    fn open_shared(bytes: Shared) -> Result<Source, String> {
+        let edit = mp4_edit(bytes.as_ref());
         let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
         let format = symphonia::default::get_probe()
             .probe(&Hint::new(), mss, FormatOptions::default(), MetadataOptions::default())
@@ -143,21 +153,44 @@ impl Source {
         Ok(Codec::Symphonia(decoder, Vec::new()))
     }
 
+    /// The track's next packet, or None at the end.
+    fn next(&mut self) -> Result<Option<Packet>, String> {
+        loop {
+            match self.format.next_packet() {
+                Ok(Some(p)) if p.track_id == self.track_id => return Ok(Some(p)),
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(None),
+                Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+                Err(Error::ResetRequired) => return Ok(None),
+                Err(e) => return Err(format!("read error: {e}")),
+            }
+        }
+    }
+
     /// Decodes every packet of the track in order, calling `each(interleaved frames, rate, channels)` for each
     /// non-empty one until the packets end or `each` returns false.
-    fn each_block(&mut self, mut each: impl FnMut(&[f32], u32, usize) -> bool) -> Result<(), String> {
-        let mut codec = self.codec()?;
+    fn each_block(&mut self, each: impl FnMut(&[f32], u32, usize) -> bool) -> Result<(), String> {
+        let codec = self.codec()?;
+        self.blocks_from(codec, None, each)
+    }
+
+    /// As `each_block`, with `codec` and starting with the packet `first` (if any) before the ones still to read.
+    fn blocks_from(
+        &mut self,
+        mut codec: Codec,
+        mut first: Option<Packet>,
+        mut each: impl FnMut(&[f32], u32, usize) -> bool,
+    ) -> Result<(), String> {
         loop {
-            let packet = match self.format.next_packet() {
-                Ok(Some(p)) => p,
-                Ok(None) => break,
-                Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-                Err(Error::ResetRequired) => break,
-                Err(e) => return Err(format!("read error: {e}")),
+            let packet = match first.take() {
+                Some(p) => p,
+                None => match self.next()? {
+                    Some(p) => p,
+                    None => break,
+                },
             };
-            if packet.track_id != self.track_id {
-                continue;
-            }
+            #[cfg(test)]
+            DECODED.with(|n| n.set(n.get() + 1));
             let more = match &mut codec {
                 Codec::Symphonia(decoder, buf) => {
                     let audio = match decoder.decode(&packet) {
@@ -190,7 +223,72 @@ impl Source {
         }
         Ok(())
     }
+
+    /// For an Opus range from `start` seconds, finds where to start decoding without decoding what comes before:
+    /// it reads the packets (cheap: a two-hour file's take well under a second) and counts their frames from each
+    /// one's table of contents, exactly, up to the last packet that starts OPUS_PREROLL frames or more before
+    /// `start`, so the decoder has settled by then. The container's timestamps aren't used: WebM's are whole
+    /// milliseconds, so a seek by them can land a frame or two off.
+    fn seek_opus(&mut self, start: f64) -> Result<Seek, String> {
+        let head = opus::Head::parse(self.params.extra_data.as_deref().unwrap_or_default())?;
+        let goal = ((start * opus::RATE as f64).round() as usize).saturating_sub(OPUS_PREROLL);
+        let mut decoded = 0usize; // frames before this packet, pre-skip included
+        while let Some(packet) = self.next()? {
+            let n = opus::packet_frames(&packet.data);
+            if n == 0 {
+                // The decoder conceals a packet whose length it can't read for as long as the one before: not
+                // worth reproducing here, so decode from the start.
+                return Ok(Seek::NotHere);
+            }
+            if decoded + n > goal + head.pre_skip {
+                if decoded < head.pre_skip {
+                    return Ok(Seek::NotHere); // still in the pre-skip: nothing to save
+                }
+                // Past the start, so no pre-skip to drop: the frames before `start` that the decoder needs to
+                // settle are dropped with the rest of what comes before the range.
+                let decoder = opus::Decoder::new(&opus::Head { pre_skip: 0, ..head })?;
+                return Ok(Seek::At(decoder, packet, decoded - head.pre_skip));
+            }
+            decoded += n;
+        }
+        Ok(Seek::Past(head.channels))
+    }
 }
+
+/// Where an Opus range starts decoding.
+enum Seek {
+    /// With this fresh decoder, at this packet, whose first frame is this frame of the file.
+    At(opus::Decoder, Packet, usize),
+    /// The range starts after the last packet: no frames (the file's channels).
+    Past(usize),
+    /// Decode from the start of the file instead (the source has to be opened again).
+    NotHere,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Packets decoded on this thread, so tests can check that a range skipped the ones before it.
+    static DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The file's bytes, shared between the times it is opened.
+#[derive(Clone)]
+struct Shared(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Shared {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// How many frames before a range an Opus decoder started part way through a stream begins (500 ms). RFC 7845
+/// section 4.6 asks for at least 80 ms, but after 80 ms the test signal was still 6% of its peak off a decode
+/// from the start, after 160 ms 0.4% and after 250 ms 0.02%; after 500 ms it was the same bits. Decoding 500 ms
+/// costs little next to the stretch itself.
+const OPUS_PREROLL: usize = 24_000;
+/// A range starting earlier than this decodes from the start of the file (exactly like `decode`): seeking would
+/// save little there.
+pub const SEEK_FROM: f64 = 2.0;
 
 /// What turns a track's packets into samples.
 enum Codec {
@@ -244,14 +342,40 @@ fn decode_mono(src: &mut Source) -> Result<(Vec<f32>, u32, Option<crate::mix::Mi
 }
 
 fn range_from(bytes: Vec<u8>, start: f64, end: Option<f64>) -> Result<Pcm, String> {
-    let mut src = Source::open(bytes)?;
+    let bytes = Shared(Arc::new(bytes));
+    let mut src = Source::open_shared(bytes.clone())?;
+    if src.params.codec == CODEC_ID_OPUS && start >= SEEK_FROM {
+        // A cut far into a long Opus file (a DJ mix) starts decoding near its start instead of decoding all before
+        // it. The frames are then very close to, not the same bits as, the whole file's (the decoder starts fresh).
+        match src.seek_opus(start)? {
+            Seek::At(decoder, first, at) => {
+                return keep_range(&mut src, Codec::Opus(decoder), Some(first), at, start, end);
+            }
+            Seek::Past(channels) => return Ok(Pcm { samples: Vec::new(), sr: opus::RATE, channels }),
+            Seek::NotHere => src = Source::open_shared(bytes)?,
+        }
+    }
+    let codec = src.codec()?;
+    keep_range(&mut src, codec, None, 0, start, end)
+}
+
+/// Decodes from `first` (or the next packet), whose first frame is frame `at` of the file, keeping the frames from
+/// `start` to `end` seconds.
+fn keep_range(
+    src: &mut Source,
+    codec: Codec,
+    first: Option<Packet>,
+    mut at: usize,
+    start: f64,
+    end: Option<f64>,
+) -> Result<Pcm, String> {
     let edit = src.edit.take();
     let mut out = Vec::new();
     let mut spec: Option<(u32, usize)> = None;
     let mut changed = false;
-    // Frames decoded so far, and the frames to keep, [lo, hi), counted from the first decoded frame.
-    let (mut at, mut lo, mut hi) = (0usize, 0usize, usize::MAX);
-    src.each_block(|buf, rate, channels| {
+    // The frames to keep, [lo, hi), counted from the first decoded frame.
+    let (mut lo, mut hi) = (0usize, usize::MAX);
+    src.blocks_from(codec, first, |buf, rate, channels| {
         match spec {
             None => {
                 spec = Some((rate, channels));
@@ -296,17 +420,7 @@ fn probe_from(bytes: Vec<u8>) -> Result<Probe, String> {
     // track's time base, and decodes only a packet that comes without one (Matroska gives none).
     let (mut units, mut frames) = (0u64, 0u64);
     let mut codec: Option<Box<dyn AudioDecoder>> = None;
-    loop {
-        let packet = match src.format.next_packet() {
-            Ok(Some(p)) => p,
-            Ok(None) => break,
-            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(Error::ResetRequired) => break,
-            Err(e) => return Err(format!("read error: {e}")),
-        };
-        if packet.track_id != src.track_id {
-            continue;
-        }
+    while let Some(packet) = src.next()? {
         if opus {
             let n = opus::packet_frames(&packet.data) as u64;
             frames += n - packet.trim_end.get().min(n);
@@ -332,7 +446,7 @@ fn probe_from(bytes: Vec<u8>) -> Result<Probe, String> {
     if let Some(e) = &src.edit {
         seconds = (seconds - e.skip as f64 / e.media_timescale as f64).clamp(0.0, e.seconds);
     }
-    Ok(Probe { sr: src.sr, channels, seconds })
+    Ok(Probe { sr: src.sr, channels, seconds, seeks: opus })
 }
 
 /// Append interleaved frames as mono: np.mean over channels in float32, a left-to-right sum, then one division.
@@ -621,15 +735,94 @@ mod tests {
         }
     }
 
+    /// The decoded packets `f` takes.
+    fn packets_decoded<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        let before = DECODED.with(|n| n.get());
+        let r = f();
+        (r, DECODED.with(|n| n.get()) - before)
+    }
+
+    /// The largest difference between `got` and `want`, relative to `want`'s peak.
+    fn worst(got: &[f32], want: &[f32]) -> f32 {
+        let peak = want.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        got.iter().zip(want).fold(0.0f32, |m, (g, w)| m.max((g - w).abs())) / peak
+    }
+
+    #[test]
+    fn an_opus_range_far_in_seeks_and_is_close_to_the_whole_decode() {
+        for channels in [1, 2] {
+            let pcm = ta::signal(12.0, channels);
+            let (packets, pre_skip) = ta::encode(&pcm, channels);
+            let files = [
+                ("ogg", ta::ogg(&packets, channels, pre_skip, 12 * 48_000)),
+                ("webm", ta::webm(&packets, channels, pre_skip)),
+            ];
+            for (name, file) in files {
+                let whole = decode_range(file.clone(), 0.0, None).unwrap();
+                let ch = channels;
+                for (start, end) in [(7.3, Some(9.05)), (2.0, Some(2.5)), (10.0, None), (11.99, Some(30.0))] {
+                    let (part, n) = packets_decoded(|| decode_range(file.clone(), start, end).unwrap());
+                    let (a, b) = (
+                        (start * 48_000.0).round() as usize,
+                        end.map_or(whole.frames(), |e| ((e * 48_000.0).round() as usize).min(whole.frames())),
+                    );
+                    let want = &whole.samples[a * ch..b * ch];
+                    assert_eq!(part.frames(), b - a, "{name} {start}");
+                    // The decoder starts fresh 500+ ms before the range, so it has settled by then: very close to the
+                    // whole decode, not the same bits.
+                    let w = worst(&part.samples, want);
+                    assert!(w < 0.005, "{name} {channels} {start}: worst {w}");
+                    // Only the packets from the pre-roll on (500 to 520 ms before the range, 20 ms each) are decoded.
+                    let span = end.map_or(12.0, |e: f64| e.min(12.0)) - start;
+                    let most = ((span + 0.52) / 0.02).ceil() as usize + 2;
+                    assert!(n <= most, "{name} {start}: {n} packets, want at most {most}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_opus_range_after_a_packet_of_unknown_length_decodes_from_the_start() {
+        let pcm = ta::signal(12.0, 2);
+        let (mut packets, pre_skip) = ta::encode(&pcm, 2);
+        // Code 3 with a frame count of 0: no length to count, so the range can't tell where it is without decoding.
+        packets[100] = vec![(30 << 3) | 3, 0];
+        for file in [ta::ogg(&packets, 2, pre_skip, 12 * 48_000), ta::webm(&packets, 2, pre_skip)] {
+            let whole = decode_range(file.clone(), 0.0, None).unwrap();
+            let (part, n) = packets_decoded(|| decode_range(file, 7.3, Some(8.0)).unwrap());
+            assert_eq!(part.samples, whole.samples[(7.3 * 48_000.0f64).round() as usize * 2..8 * 48_000 * 2]);
+            assert!(n >= 400, "{n}");
+        }
+    }
+
+    #[test]
+    fn an_opus_range_past_the_end_is_empty_without_decoding() {
+        let (_, ogg, webm) = opus_files(2);
+        for file in [ogg, webm] {
+            let (part, n) = packets_decoded(|| decode_range(file, 5.0, Some(6.0)).unwrap());
+            assert_eq!((part.frames(), part.sr, part.channels, n), (0, 48_000, 2, 0));
+        }
+    }
+
+    #[test]
+    fn a_range_near_the_start_is_exact() {
+        let (_, ogg, webm) = opus_files(2);
+        for file in [ogg, webm] {
+            let whole = decode_range(file.clone(), 0.0, None).unwrap();
+            let part = decode_range(file, 1.9, None).unwrap();
+            assert_eq!(part.samples, whole.samples[(1.9 * 48_000.0f64).round() as usize * 2..]);
+        }
+    }
+
     #[test]
     fn probe_reads_the_length_without_decoding() {
         let (_, ogg, webm) = opus_files(2);
         let p = probe(ogg).unwrap();
-        assert_eq!((p.sr, p.channels, p.seconds), (48_000, 2, 2.0));
+        assert_eq!((p.sr, p.channels, p.seconds, p.seeks), (48_000, 2, 2.0, true));
         let p = probe(webm).unwrap();
         assert_eq!((p.sr, p.channels), (48_000, 2));
         assert!((2.0..=2.02).contains(&p.seconds), "{}", p.seconds);
-        assert_eq!(probe(wav(8_000, 12_000)).unwrap(), Probe { sr: 8_000, channels: 1, seconds: 1.5 });
+        assert_eq!(probe(wav(8_000, 12_000)).unwrap(), Probe { sr: 8_000, channels: 1, seconds: 1.5, seeks: false });
         assert!(probe(b"not audio at all".to_vec()).is_err());
     }
 

@@ -5,7 +5,7 @@
 // `tastr-engine card`.
 // node run-wasm.mjs <tastr_engine.wasm> range <audio file> <start s> <end s | end> <out.f32>: that stretch at the
 // file's own rate and channels, like `tastr-engine range`. node run-wasm.mjs <tastr_engine.wasm> probe <audio file>:
-// rate, channels and seconds, like `tastr-engine probe`.
+// rate, channels, seconds and seeks, like `tastr-engine probe`.
 import fs from "node:fs";
 
 const args = process.argv.slice(2);
