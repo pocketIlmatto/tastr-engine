@@ -6,6 +6,13 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
 
 ## Unreleased
 
+- `decode_range` (and `tastr_decode_range`, the CLI's `range`) seeks in Opus files instead of decoding everything
+  before the stretch: a 30 s stretch near the end of a 30-minute file decodes in about 1–2 s instead of 85–96 s,
+  and the cost no longer grows with how far in the stretch is. A seeked stretch (one starting 2 s or more into an
+  Opus file) has the same frames at the same places as before, with samples within about 1e-3 of the peak of a
+  decode from the start rather than the same bits. Other codecs, and Opus stretches starting earlier, are
+  unchanged. Cards are unchanged.
+
 - The `mix` stage (0.2.1) reads the tonal balance against a reference tilt of -1.7 dB per octave instead of the
   provisional -1.5: the median tilt of 430 finished masters, most of them dance and electronic
   ([docs/engine-report.md](docs/engine-report.md#mix-reference-tilt)). `balance_db` and the balance notes move
