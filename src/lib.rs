@@ -51,11 +51,17 @@ pub fn load_mixed(bytes: Vec<u8>) -> Result<(Vec<f32>, Option<mix::Mix>), String
     Ok((resample::try_resample(&d.samples, d.sr, SR)?, d.mix))
 }
 
-/// The file's rate, channels and length (decode::probe) as `{"rate", "channels", "seconds"}` JSON.
+/// The file's rate, channels and length (decode::probe) as `{"rate", "channels", "seconds", "seeks"}` JSON:
+/// `seeks` says whether decode_range seeks in it (Opus) for a stretch starting 2 s or more in.
 #[cfg(feature = "decode")]
 pub fn probe_json(bytes: Vec<u8>) -> Result<String, String> {
     let p = decode::probe(bytes)?;
-    Ok(json::Json::obj().with("rate", p.sr as i64).with("channels", p.channels).with("seconds", p.seconds).to_string())
+    Ok(json::Json::obj()
+        .with("rate", p.sr as i64)
+        .with("channels", p.channels)
+        .with("seconds", p.seconds)
+        .with("seeks", p.seeks)
+        .to_string())
 }
 
 /// The whole card for the audio. `beats_per_bar` (3 or 4) sets
@@ -329,7 +335,7 @@ pub mod ffi {
     }
 
     /// The rate, channels and length of the `len` file bytes at `ptr` (decode::probe), without decoding the
-    /// audio, as `{"rate", "channels", "seconds"}` JSON; return value and buffer as tastr_card.
+    /// audio, as `{"rate", "channels", "seconds", "seeks"}` JSON (lib::probe_json); return value and buffer as tastr_card.
     ///
     /// # Safety
     /// As tastr_card.
@@ -567,7 +573,7 @@ mod tests {
         assert_eq!((tastr_pcm_rate(), tastr_pcm_channels()), (0, 0));
 
         let n = unsafe { tastr_probe(alloc(&ogg), ogg.len()) };
-        assert_eq!(message(n), r#"{"rate": 48000, "channels": 2, "seconds": 2.0}"#);
+        assert_eq!(message(n), r#"{"rate": 48000, "channels": 2, "seconds": 2.0, "seeks": true}"#);
 
         let junk = b"not audio".to_vec();
         let n = unsafe { tastr_decode_range(alloc(&junk), junk.len(), 0.0, -1.0) };

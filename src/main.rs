@@ -20,7 +20,7 @@
 //!
 //! `tastr-engine range <audio file> <start s> <end s | end> <out.f32>` writes that stretch of the file at its own
 //! rate and channels (interleaved little-endian float32) and prints `{"rate", "channels", "frames"}`;
-//! `tastr-engine probe <audio file>` prints `{"rate", "channels", "seconds"}`. Both as `decode.rs` and the C
+//! `tastr-engine probe <audio file>` prints `{"rate", "channels", "seconds", "seeks"}`. Both as `decode.rs` and the C
 //! interface give them, to compare with the WebAssembly build (`run-wasm.mjs`).
 
 use std::time::Instant;

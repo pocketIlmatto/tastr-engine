@@ -46,6 +46,9 @@ pub struct Probe {
     pub sr: u32,
     pub channels: usize,
     pub seconds: f64,
+    /// Whether `decode_range` seeks in this file (Opus) for a range starting SEEK_FROM seconds or more in, so a
+    /// stretch far in costs about what one at the start does. Otherwise it decodes from the start of the file.
+    pub seeks: bool,
 }
 
 pub fn decode(bytes: Vec<u8>) -> Result<Decoded, String> {
@@ -277,7 +280,7 @@ const OPUS_PREROLL: usize = 3840;
 const SEEK_MARGIN: f64 = 0.25;
 /// A range starting earlier than this decodes from the start of the file (exactly like `decode`): seeking would
 /// save little there.
-const SEEK_FROM: f64 = 2.0;
+pub const SEEK_FROM: f64 = 2.0;
 
 /// What turns a track's packets into samples.
 enum Codec {
@@ -434,7 +437,7 @@ fn probe_from(bytes: Vec<u8>) -> Result<Probe, String> {
     if let Some(e) = &src.edit {
         seconds = (seconds - e.skip as f64 / e.media_timescale as f64).clamp(0.0, e.seconds);
     }
-    Ok(Probe { sr: src.sr, channels, seconds })
+    Ok(Probe { sr: src.sr, channels, seconds, seeks: opus })
 }
 
 /// Append interleaved frames as mono: np.mean over channels in float32, a left-to-right sum, then one division.
@@ -796,11 +799,11 @@ mod tests {
     fn probe_reads_the_length_without_decoding() {
         let (_, ogg, webm) = opus_files(2);
         let p = probe(ogg).unwrap();
-        assert_eq!((p.sr, p.channels, p.seconds), (48_000, 2, 2.0));
+        assert_eq!((p.sr, p.channels, p.seconds, p.seeks), (48_000, 2, 2.0, true));
         let p = probe(webm).unwrap();
         assert_eq!((p.sr, p.channels), (48_000, 2));
         assert!((2.0..=2.02).contains(&p.seconds), "{}", p.seconds);
-        assert_eq!(probe(wav(8_000, 12_000)).unwrap(), Probe { sr: 8_000, channels: 1, seconds: 1.5 });
+        assert_eq!(probe(wav(8_000, 12_000)).unwrap(), Probe { sr: 8_000, channels: 1, seconds: 1.5, seeks: false });
         assert!(probe(b"not audio at all".to_vec()).is_err());
     }
 

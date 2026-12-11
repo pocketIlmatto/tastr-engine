@@ -12,6 +12,8 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
   Opus file) has the same frames at the same places as before, with samples within about 1e-3 of the peak of a
   decode from the start rather than the same bits. Other codecs, and Opus stretches starting earlier, are
   unchanged. Cards are unchanged.
+- `probe` (and `tastr_probe`, the CLI's `probe`) adds `"seeks"`: true when `decode_range` seeks in the file (Opus),
+  so a caller can decode stretches far apart one by one instead of in one run from the start.
 
 - The `mix` stage (0.2.1) reads the tonal balance against a reference tilt of -1.7 dB per octave instead of the
   provisional -1.5: the median tilt of 430 finished masters, most of them dance and electronic

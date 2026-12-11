@@ -192,7 +192,8 @@ Added 2026-12-08, so a program using the engine needs no ffmpeg for the formats 
 - **`probe(bytes)`** adds up the packets' durations without decoding them: Opus from each packet's TOC byte,
   the rest from the demuxer's durations less MP3's declared delay and padding and the M4A edit, decoding only
   packets that come without a duration (Matroska's other codecs). It matched the decoded length exactly for
-  WAV, FLAC, MP3, AAC and Ogg Opus, and was 7 ms short for Ogg Vorbis.
+  WAV, FLAC, MP3, AAC and Ogg Opus, and was 7 ms short for Ogg Vorbis. It also says whether `decode_range` seeks in the file (`seeks`: true for
+  Opus), so a caller can decode several stretches far apart one by one instead of in one long run.
 - **Size:** the WebAssembly file grew from 7.31 MB to 7.73 MB (the Opus decoder, the Matroska demuxer and the
   new calls), release build.
 
