@@ -4,7 +4,7 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
-## Unreleased
+## 0.9.0
 
 - `decode_range` (and `tastr_decode_range`, the CLI's `range`) seeks in Opus files instead of decoding everything
   before the stretch: it counts the packets' frames without decoding them and starts decoding 500 ms before the
