@@ -105,6 +105,11 @@ struct Source {
     /// Encoder delay and padding the container declares, in frames (MP3 gapless), which the decoder trims.
     gapless: u64,
     edit: Option<Mp4Edit>,
+    /// Frames to trim from the end of an Opus track in Matroska/WebM, from the last block's DiscardPadding
+    /// (symphonia reads the element but doesn't pass it on). 0 for everything else.
+    end_pad: u64,
+    /// With `end_pad`, the packet after the one `next` last gave (read ahead to know which packet is the last).
+    ahead: Option<Result<Option<Packet>, String>>,
 }
 
 impl Source {
@@ -115,7 +120,7 @@ impl Source {
     /// Opens the file without copying it, so it can be opened again (a range that can't seek starts over).
     fn open_shared(bytes: Shared) -> Result<Source, String> {
         let edit = mp4_edit(bytes.as_ref());
-        let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
+        let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes.clone())), Default::default());
         let format = symphonia::default::get_probe()
             .probe(&Hint::new(), mss, FormatOptions::default(), MetadataOptions::default())
             .map_err(|e| format!("unrecognised audio: {e}"))?;
@@ -137,7 +142,8 @@ impl Source {
             // other sites send Opus in WebM or Ogg, so refuse it rather than give audio that is off in time.
             return Err("unsupported codec: Opus in MP4".into());
         }
-        Ok(Source { format, track_id, params, sr, time_base, gapless, edit })
+        let end_pad = if params.codec == CODEC_ID_OPUS { mkv_end_padding(bytes.as_ref(), track_id) } else { 0 };
+        Ok(Source { format, track_id, params, sr, time_base, gapless, edit, end_pad, ahead: None })
     }
 
     fn codec(&self) -> Result<Codec, String> {
@@ -153,8 +159,22 @@ impl Source {
         Ok(Codec::Symphonia(decoder, Vec::new()))
     }
 
-    /// The track's next packet, or None at the end.
+    /// The track's next packet, or None at the end. With `end_pad`, the last packet carries it as its end trim.
     fn next(&mut self) -> Result<Option<Packet>, String> {
+        if self.end_pad == 0 {
+            return self.read();
+        }
+        let Some(mut packet) = self.ahead.take().unwrap_or_else(|| self.read())? else { return Ok(None) };
+        let ahead = self.read();
+        if matches!(ahead, Ok(None)) {
+            packet.trim_end = packet.trim_end.max(self.end_pad.into());
+        }
+        self.ahead = Some(ahead);
+        Ok(Some(packet))
+    }
+
+    /// The track's next packet from the container, or None at the end.
+    fn read(&mut self) -> Result<Option<Packet>, String> {
         loop {
             match self.format.next_packet() {
                 Ok(Some(p)) if p.track_id == self.track_id => return Ok(Some(p)),
@@ -207,7 +227,8 @@ impl Source {
                     each(buf, sr, channels)
                 }
                 Codec::Opus(d) => {
-                    // Only Ogg sets an end trim (from the last page's granule position), on the last packet.
+                    // The last packet's end trim: Ogg's from the last page's granule position, Matroska's from
+                    // the last block's DiscardPadding (see `next`).
                     let trim_end = usize::try_from(packet.trim_end.get()).unwrap_or(usize::MAX);
                     let channels = d.channels;
                     let frames = d.decode(&packet.data, trim_end);
@@ -449,6 +470,97 @@ fn probe_from(bytes: Vec<u8>) -> Result<Probe, String> {
     Ok(Probe { sr: src.sr, channels, seconds, seeks: opus })
 }
 
+/// The DiscardPadding of the last block of track `track` in a Matroska/WebM file, in Opus frames (48 kHz), or 0
+/// if the file isn't Matroska, that block has none, or the walk meets anything it can't read (a cut-off file
+/// keeps all its frames, as before). Walks only element headers: into the Segment and each Cluster, past
+/// everything else by its size, so a file of hours takes a few milliseconds. Integer maths only.
+fn mkv_end_padding(b: &[u8], track: u32) -> u64 {
+    const SEGMENT: u32 = 0x1853_8067;
+    const CLUSTER: u32 = 0x1F43_B675;
+    const SIMPLE_BLOCK: u32 = 0xA3;
+    const BLOCK_GROUP: u32 = 0xA0;
+    const BLOCK: u32 = 0xA1;
+    const DISCARD_PADDING: u32 = 0x75A2;
+    if !b.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return 0;
+    }
+    let track = u64::from(track);
+    let (mut at, mut pad) = (0usize, 0i64);
+    while at < b.len() {
+        let Some((id, body, size)) = ebml_element(b, at) else { return 0 };
+        if id == SEGMENT || id == CLUSTER {
+            at = body; // walk into it, whether its size is known or not
+            continue;
+        }
+        let Some(end) = size.and_then(|n| body.checked_add(n)).filter(|&e| e <= b.len()) else { return 0 };
+        match id {
+            SIMPLE_BLOCK if block_track(&b[body..end]) == Some(track) => pad = 0,
+            BLOCK_GROUP => {
+                let group = ebml_children(&b[..end], body);
+                if group.iter().find(|c| c.0 == BLOCK).and_then(|c| block_track(c.1)) == Some(track) {
+                    pad = group.iter().find(|c| c.0 == DISCARD_PADDING).map_or(0, |c| signed(c.1));
+                }
+            }
+            _ => {}
+        }
+        at = end;
+    }
+    // Nanoseconds to frames, rounded (muxers round frames to nanoseconds, so this gives the frames back).
+    let frames = (i128::from(pad.max(0)) * i128::from(opus::RATE) + 500_000_000) / 1_000_000_000;
+    u64::try_from(frames).unwrap_or(0)
+}
+
+/// The child elements from `at` to the end of `b`, as (ID, body), up to the first one it can't read.
+fn ebml_children(b: &[u8], mut at: usize) -> Vec<(u32, &[u8])> {
+    let mut out = Vec::new();
+    while let Some((id, body, Some(size))) = ebml_element(b, at) {
+        let Some(end) = body.checked_add(size).filter(|&e| e <= b.len()) else { break };
+        out.push((id, &b[body..end]));
+        at = end;
+    }
+    out
+}
+
+/// The EBML element at `at`: (its ID, where its body starts, its size, None if unknown).
+fn ebml_element(b: &[u8], at: usize) -> Option<(u32, usize, Option<usize>)> {
+    let first = *b.get(at)?;
+    let id_len = first.leading_zeros() as usize + 1;
+    if id_len > 4 {
+        return None;
+    }
+    let id = b.get(at..at + id_len)?.iter().fold(0u32, |n, &x| (n << 8) | x as u32);
+    let (size, size_len) = vint(b.get(at + id_len..)?)?;
+    let unknown = size == (1u64 << (7 * size_len)) - 1;
+    let size = if unknown { None } else { Some(usize::try_from(size).ok()?) };
+    Some((id, at + id_len + size_len, size))
+}
+
+/// An EBML variable-length integer at the start of `b`, marker bit removed: (value, its length in bytes).
+fn vint(b: &[u8]) -> Option<(u64, usize)> {
+    let first = *b.first()?;
+    let len = first.leading_zeros() as usize + 1;
+    if len > 8 {
+        return None;
+    }
+    let rest = b.get(1..len)?;
+    let value = rest.iter().fold(u64::from(first) & (0xFF >> len), |n, &x| (n << 8) | u64::from(x));
+    Some((value, len))
+}
+
+/// The track number a Matroska Block or SimpleBlock is for.
+fn block_track(block: &[u8]) -> Option<u64> {
+    vint(block).map(|(n, _)| n)
+}
+
+/// A big-endian signed integer of 1 to 8 bytes (0 otherwise).
+fn signed(v: &[u8]) -> i64 {
+    if v.is_empty() || v.len() > 8 {
+        return 0;
+    }
+    let init = if v[0] & 0x80 != 0 { -1i64 } else { 0 };
+    v.iter().fold(init, |n, &x| (n << 8) | i64::from(x))
+}
+
 /// Append interleaved frames as mono: np.mean over channels in float32, a left-to-right sum, then one division.
 fn push_mono(out: &mut Vec<f32>, interleaved: &[f32], channels: usize) {
     let inv = channels as f32;
@@ -658,7 +770,11 @@ mod tests {
         let pcm = ta::signal(2.0, channels);
         let (packets, pre_skip) = ta::encode(&pcm, channels);
         let frames = pcm.len() / channels;
-        (pcm.clone(), ta::ogg(&packets, channels, pre_skip, frames), ta::webm(&packets, channels, pre_skip))
+        (
+            pcm.clone(),
+            ta::ogg(&packets, channels, pre_skip, frames),
+            ta::webm_trimmed(&packets, channels, pre_skip, frames),
+        )
     }
 
     /// The error of `got` against `want` shifted by `lag` frames, relative to `want`'s level, past the first 20 ms.
@@ -677,16 +793,53 @@ mod tests {
     }
 
     #[test]
+    fn webm_end_padding_is_trimmed_only_when_the_file_reads_to_its_end() {
+        let pcm = ta::signal(2.0, 2);
+        let (packets, pre_skip) = ta::encode(&pcm, 2);
+        let full: usize = packets.iter().map(|p| opus::packet_frames(p)).sum::<usize>() - pre_skip;
+        let webm = ta::webm_trimmed(&packets, 2, pre_skip, 96_000);
+        assert_eq!(mkv_end_padding(&webm, 1), (full - 96_000) as u64);
+        assert_eq!(mkv_end_padding(&webm, 2), 0, "another track's block");
+        assert_eq!(decode(webm.clone()).unwrap().samples.len(), 96_000);
+        assert_eq!(probe(webm.clone()).unwrap().seconds, 2.0);
+        // A range far enough in to seek ends at the same frame.
+        assert_eq!(decode_range(webm.clone(), 1.5, None).unwrap().frames(), 24_000);
+        assert_eq!(decode_range(webm.clone(), 2.5, None).unwrap().frames(), 0);
+        // Cut off in the last block: the walk can't reach the end, so nothing is trimmed (and nothing breaks).
+        let cut = webm[..webm.len() - 3].to_vec();
+        assert_eq!(mkv_end_padding(&cut, 1), 0);
+        // Written without DiscardPadding: the padding stays, as before.
+        assert_eq!(decode(ta::webm(&packets, 2, pre_skip)).unwrap().samples.len(), full);
+        // Not Matroska, or junk where an element should be.
+        assert_eq!(mkv_end_padding(&ta::ogg(&packets, 2, pre_skip, 96_000), 1), 0);
+        let mut junk = webm.clone();
+        junk.extend_from_slice(&[0x00, 0x00]);
+        assert_eq!(mkv_end_padding(&junk, 1), 0);
+    }
+
+    #[test]
+    fn ebml_reads_ids_sizes_and_signed_values() {
+        assert_eq!(ebml_element(&[0xA3, 0x81, 0], 0), Some((0xA3, 2, Some(1))));
+        assert_eq!(
+            ebml_element(&[0x1F, 0x43, 0xB6, 0x75, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], 0),
+            Some((0x1F43_B675, 12, None))
+        );
+        assert_eq!(ebml_element(&[0x00, 0x81], 0), None);
+        assert_eq!(ebml_element(&[0x75, 0xA2], 0), None);
+        assert_eq!(signed(&[0x00, 0xCD, 0xFE, 0x60]), 13_500_000);
+        assert_eq!(signed(&[0xFF, 0x38]), -200);
+        assert_eq!(signed(&[]), 0);
+    }
+
+    #[test]
     fn opus_in_ogg_and_webm_decodes_in_time_with_the_source() {
         for channels in [1, 2] {
             let (pcm, ogg, webm) = opus_files(channels);
             for (name, file) in [("ogg", ogg), ("webm", webm)] {
                 let d = decode_range(file, 0.0, None).unwrap();
                 assert_eq!((d.sr, d.channels), (48_000, channels), "{name}");
-                // Ogg's last page trims the padding; WebM keeps up to one packet of it (symphonia doesn't pass
-                // Matroska's DiscardPadding on).
-                let extra = if name == "ogg" { 0 } else { 960 };
-                assert!(d.frames() >= 96_000 && d.frames() <= 96_000 + extra, "{name}: {}", d.frames());
+                // Ogg's last page trims the padding, WebM's last block its DiscardPadding.
+                assert_eq!(d.frames(), 96_000, "{name}");
                 // Pre-skip dropped: the audio lines up with the source, and not 312 frames either way.
                 let e = error_at(&d.samples, &pcm, channels, 0);
                 assert!(e < 0.1, "{name} {channels}: error {e}");
@@ -904,7 +1057,11 @@ mod tests {
             let frames = pcm.len() / channels;
             std::fs::write(format!("{dir}/test-{channels}.opus"), ta::ogg(&packets, channels, pre_skip, frames))
                 .unwrap();
-            std::fs::write(format!("{dir}/test-{channels}.webm"), ta::webm(&packets, channels, pre_skip)).unwrap();
+            std::fs::write(
+                format!("{dir}/test-{channels}.webm"),
+                ta::webm_trimmed(&packets, channels, pre_skip, frames),
+            )
+            .unwrap();
         }
     }
 }

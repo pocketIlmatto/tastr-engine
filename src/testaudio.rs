@@ -117,8 +117,18 @@ pub fn webm(packets: &[Vec<u8>], channels: usize, pre_skip: usize) -> Vec<u8> {
     webm_with_head(packets, channels, &opus_head(channels, pre_skip))
 }
 
+/// As `webm`, with the end padding marked as ffmpeg's muxer does: the last packet in a BlockGroup whose
+/// DiscardPadding is the frames past `frames` (after the pre-skip), in nanoseconds.
+pub fn webm_trimmed(packets: &[Vec<u8>], channels: usize, pre_skip: usize, frames: usize) -> Vec<u8> {
+    webm_from(packets, channels, &opus_head(channels, pre_skip), Some(frames))
+}
+
 /// As `webm`, with the given OpusHead as the track's codec private data.
 pub fn webm_with_head(packets: &[Vec<u8>], channels: usize, head: &[u8]) -> Vec<u8> {
+    webm_from(packets, channels, head, None)
+}
+
+fn webm_from(packets: &[Vec<u8>], channels: usize, head: &[u8], frames: Option<usize>) -> Vec<u8> {
     let pre_skip = u16::from_le_bytes([head[10], head[11]]) as u64;
     let header = el(
         0x1A45DFA3,
@@ -164,7 +174,19 @@ pub fn webm_with_head(packets: &[Vec<u8>], channels: usize, head: &[u8]) -> Vec<
             at += crate::opus::packet_frames(p);
             block.push(0x80); // keyframe
             block.extend_from_slice(p);
-            body.extend(el(0xA3, &block));
+            match frames {
+                Some(frames) if std::ptr::eq(p, &packets[packets.len() - 1]) => {
+                    let pad = at as u64 - pre_skip - frames as u64;
+                    let ns = (pad * 1_000_000_000 + RATE as u64 / 2) / RATE as u64; // rounded, as av_rescale_q
+                    let mut ns = uint(ns);
+                    if ns[0] & 0x80 != 0 {
+                        ns.insert(0, 0); // a signed integer
+                    }
+                    let group = [el(0xA1, &block), el(0x75A2, &ns)].concat();
+                    body.extend(el(0xA0, &group));
+                }
+                _ => body.extend(el(0xA3, &block)),
+            }
         }
         clusters.extend(el(0x1F43B675, &body));
     }

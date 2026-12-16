@@ -4,6 +4,16 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
+## Unreleased
+
+- Opus in WebM and Matroska now ends where the source does: the decoder trims the end padding that the last
+  block's `DiscardPadding` marks (symphonia reads that element but doesn't pass it on). Such files used to keep up
+  to one packet (20 ms) of padding at the end. `decode`, `decode_range` and `probe` all trim it, so a WebM Opus
+  file's length now matches ffmpeg's exactly; cards of these files change slightly (the duration loses up to
+  20 ms, and stage results that look at the last moments can move a little). No stage version changes: like the
+  Opus decoder itself, this changes only Opus in WebM and Matroska. A file cut off part way, or one written without
+  `DiscardPadding`, keeps its padding as before. Other formats are unchanged.
+
 ## 0.9.0
 
 - `decode_range` (and `tastr_decode_range`, the CLI's `range`) seeks in Opus files instead of decoding everything
