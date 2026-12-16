@@ -162,13 +162,16 @@ Added 2026-12-08, so a program using the engine needs no ffmpeg for the formats 
   limits only each frame, to 1275 bytes), and the engine refuses Opus with more than two channels, since the
   crate's multistream decoder doesn't parse Opus's self-delimiting framing. A packet the decoder refuses is
   concealed (its packet loss concealment, for as long as the packet's own TOC says), so the audio after it keeps its
-  time. Ogg's last page trims the padding at the end; WebM's end padding (Matroska's `DiscardPadding`, which
-  symphonia doesn't pass on) stays, at most one packet. Opus in MP4 is refused: symphonia's MP4 reader lost the
+  time. Ogg's last page trims the padding at the end. In WebM and Matroska the last block's `DiscardPadding` marks
+  it; symphonia reads that element but doesn't pass it on, so `decode.rs` reads it itself (`mkv_end_padding`:
+  a walk over element headers only, into the Segment and its Clusters and past everything else by size, a few
+  milliseconds for an hour-long file) and trims it from the last packet. A file it can't walk to the end, such
+  as one cut off part way, keeps its padding (at most one packet, 20 ms) as before. Opus in MP4 is refused: symphonia's MP4 reader lost the
   start of the track in a test file, and no site we fetch from sends it.
 - **Checked against libopus** (ffmpeg 6.1.1 with `-c:a libopus`) on files ffmpeg made from tones, pink noise
   and beeps: stereo 24, 64, 128 and 160 kbit/s in WebM, Ogg and Matroska, mono 24 and 32 kbit/s, and SILK
   (VoIP mode) at 16 kbit/s. Every sample is within 3.05e-5 (one 16-bit step) of libopus, at the same offset; the
-  lengths match exactly for Ogg and differ only by the end padding for WebM.
+  lengths match exactly for Ogg, and for WebM and Matroska too since the end padding is trimmed (2026-12-16).
 - **Native vs WebAssembly:** the decoded audio, the stretch from `range`, `probe` and the whole card were
   byte-identical on all those files, and on MP3, AAC, Vorbis (Ogg and WebM) and FLAC in Matroska.
 - **Files read before are unchanged:** the signals' fingerprint and the card for MP3 (44.1 and 48 kHz), AAC,
