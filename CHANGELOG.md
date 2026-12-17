@@ -15,8 +15,8 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
   `DiscardPadding`, keeps its padding as before. Other formats are unchanged.
 
 - The `core` stage (0.10.0) gives a tightly cut loop its exact tempo from its length: a clip that is a
-  power-of-two number of bars (1 to 32) long at a tempo within 0.1 beat, over the whole clip, of the detected one
-  takes that tempo on an even beat grid; when its beats also start at the top (within 0.15 beat), bar 1 is
+  power-of-two number of bars (1 to 32) long at a tempo within 0.1 beat, over the whole clip, of the detected one,
+  with every tracked beat within 0.1 beat of an even grid, takes that tempo on an even beat grid; when its beats also start at the top (within 0.15 beat), bar 1 is
   its first sample and the card's extras add `core.loop_bars`. A one-bar loop at 124 used to read 121.85 and a two-bar break at 92 read 184. Longer clips
   can move only by less than the detector's own error (0.16% on 16 bars), so full tracks are unchanged.
 - The `core` stage (0.10.0) gives drum-only audio no key: at 85% percussive energy or more `key` is null and the

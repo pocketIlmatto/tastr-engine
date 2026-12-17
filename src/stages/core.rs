@@ -27,6 +27,8 @@ const LOOP_DRIFT: f64 = 0.1;
 /// How far (in beats) the tracked beats may sit from a grid starting at 0 for the clip to count as a loop that
 /// starts on its bar 1. A pad loop's soft attacks put the tracker 0.13 beat early.
 const LOOP_PHASE: f64 = 0.15;
+/// How far (in beats) any tracked beat may stray from the even grid for a loop's grid to replace them.
+const LOOP_STEADY: f64 = 0.1;
 const THREE_TWO_RATIO: f64 = 0.8;
 const THREE_TWO_MAX_METER: f64 = 0.0;
 /// Drum & bass read at half tempo (87 for 174) is doubled when the doubled tempo lands in DOUBLE_MIN..MAX_BPM
@@ -73,19 +75,25 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
     // A loop takes its exact tempo; its grid starts at 0 only when the tracked beats agree that it starts on a
     // beat (a clip that merely has a loop's length keeps its own beat phase, and its bar 1 is found as usual).
     let mut looped = false;
-    let (bpm, beat_frames) = match (fits, bpm) {
-        (Some((exact, bars)), Some(detected)) => {
-            // Tracked beats at double time (a short clip escapes the octave fold) are read against the
-            // double-time period, or every other beat would cancel the phase out.
-            let octaves = libm::round(libm::log2(detected / exact)).max(0.0);
-            let offset = beat_offset(&beat_frames, exact * libm::exp2(octaves), sr);
+    // Tracked beats at double time (a short clip escapes the octave fold) are read against the double-time
+    // period, or every other beat would cancel the phase out. A clip whose tracked beats stray from that even
+    // grid (live playing, a tempo change) keeps them and its detected tempo: matching length says nothing about
+    // the timing inside.
+    let fits = fits.zip(bpm).and_then(|((exact, bars), detected)| {
+        let octaves = libm::round(libm::log2(detected / exact)).max(0.0);
+        let fine = exact * libm::exp2(octaves);
+        let offset = beat_offset(&beat_frames, fine, sr);
+        (grid_error(&beat_frames, fine, sr, offset) <= LOOP_STEADY).then_some((exact, bars, offset))
+    });
+    let (bpm, beat_frames) = match fits {
+        Some((exact, bars, offset)) => {
             looped = offset.abs() <= LOOP_PHASE * 60.0 / exact;
             if looped {
                 card.extras.set("core.loop_bars", bars);
             }
             (Some(exact), loop_grid(exact, duration, sr, if looped { 0.0 } else { offset }))
         }
-        _ => (bpm, beat_frames),
+        None => (bpm, beat_frames),
     };
     let beat_idx: Vec<usize> =
         beat_frames.iter().map(|&f| clip(round_half_even(f), 0.0, n_frames.max(1) as f64 - 1.0) as usize).collect();
@@ -144,6 +152,19 @@ fn beat_offset(frames: &[f64], bpm: f64, sr: f64) -> f64 {
         return 0.0;
     }
     libm::atan2(s, c) / (2.0 * std::f64::consts::PI) * period
+}
+
+/// How far, in beats at `bpm`, the farthest tracked beat (frame positions) sits from the even grid at `bpm`
+/// through `offset` seconds.
+fn grid_error(frames: &[f64], bpm: f64, sr: f64, offset: f64) -> f64 {
+    let period = 60.0 / bpm;
+    frames
+        .iter()
+        .map(|&f| {
+            let beats = (f * HOP as f64 / sr - offset) / period;
+            (beats - libm::round(beats)).abs()
+        })
+        .fold(0.0, f64::max)
 }
 
 /// An even grid at `bpm` from `offset` seconds (folded to the first beat at or after 0) to the end of the clip, as
@@ -1024,6 +1045,18 @@ mod tests {
         let octaves = libm::round(libm::log2(183.95 / 92.0));
         assert!(beat_offset(&frames, 92.0 * libm::exp2(octaves), sr).abs() < 0.01);
         assert!(beat_offset(&frames, 92.0, sr).abs() > 0.05, "the cancelling the fold avoids");
+    }
+
+    #[test]
+    fn a_clip_with_a_loops_length_but_drifting_beats_keeps_them() {
+        // Two bars' length at 120 (4 s), but the hits speed up: 0, 0.55, 1.05, 1.5, 1.9, 2.3, 2.7, 3.1 s.
+        let sr = crate::SR as f64;
+        let hits = [0.0, 0.55, 1.05, 1.5, 1.9, 2.3, 2.7, 3.1];
+        let frames: Vec<f64> = hits.iter().map(|t| t * sr / HOP as f64).collect();
+        let offset = beat_offset(&frames, 120.0, sr);
+        assert!(grid_error(&frames, 120.0, sr, offset) > LOOP_STEADY);
+        let even: Vec<f64> = (0..8).map(|k| k as f64 * 0.5 * sr / HOP as f64).collect();
+        assert!(grid_error(&even, 120.0, sr, beat_offset(&even, 120.0, sr)) < 1e-6);
     }
 
     #[test]
