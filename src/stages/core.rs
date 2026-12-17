@@ -15,6 +15,11 @@ use crate::rhythm;
 const MIN_BPM: f64 = 70.0;
 const MAX_BPM: f64 = 180.0;
 const MIN_BEATS: usize = 8;
+/// At this share of percussive energy or more the audio is drums alone and gets no key: whatever chroma a drum
+/// kit leaves picks a key, often confidently (a drum break 0.88), so confidence can't tell. Set from 100
+/// GiantSteps tracks (most percussive 0.736) and 76 drum-only recordings (IDMT-SMT-Drums, MDB Drums: median
+/// 0.92, 55 of 76 at 0.85 or more); docs/engine-report.md, "Drum-only clips".
+const DRUMS_ONLY: f64 = 0.85;
 /// `loop_tempo`: the longest loop it snaps, in bars (a power of two), and how far (in beats over the whole clip)
 /// the detected tempo may be from the loop's.
 const LOOP_MAX_BARS: u32 = 32;
@@ -234,10 +239,14 @@ fn set_features(
     }
 }
 
-/// The key and its alternatives, when the track has any pitch content.
+/// The key and its alternatives, when the track has any pitch content and isn't drums alone.
 fn set_key(ctx: &Ctx, card: &mut Card) {
     let profile = music::key_profile(&ctx.chroma);
     if !profile.iter().any(|&v| v > 0.0) {
+        return;
+    }
+    if card.feature("percussiveness").is_some_and(|p| p >= DRUMS_ONLY) {
+        card.extras.set("core.key_skipped", "drums only");
         return;
     }
     let est = music::estimate_key(&profile);
@@ -950,6 +959,26 @@ mod tests {
         assert_eq!(loop_tempo(119.0, bars_at(120.0, 2.0) * 0.75, 3), Some((120.0, 2.0)));
         assert_eq!(loop_tempo(124.0, bars_at(124.0, 64.0), 4), None, "longer than LOOP_MAX_BARS");
         assert_eq!(loop_tempo(0.0, 2.0, 4), None);
+    }
+
+    #[test]
+    fn drums_alone_get_no_key() {
+        // Hi-hat-like noise bursts on eighths for 8 s: all percussive, so no key, and the card says why.
+        let sr = crate::SR as f64;
+        let mut y = vec![0.0f32; (8.0 * sr) as usize];
+        let mut seed = 12345u32;
+        let step = (60.0 / 128.0 / 2.0 * sr) as usize;
+        for start in (0..y.len() - 2000).step_by(step) {
+            for (i, v) in y[start..start + 2000].iter_mut().enumerate() {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let noise = (seed >> 16) as f32 / 32768.0 - 1.0;
+                *v = noise * libm::expf(-(i as f32) / 300.0) * 0.5;
+            }
+        }
+        let card = crate::analyze(y, None, None);
+        assert!(card.feature("percussiveness").unwrap() >= DRUMS_ONLY);
+        assert!(card.core.key.is_none());
+        assert!(matches!(card.extras.get("core.key_skipped"), Some(Json::Str(s)) if s == "drums only"));
     }
 
     #[test]
