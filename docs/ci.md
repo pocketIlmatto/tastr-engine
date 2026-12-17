@@ -85,8 +85,11 @@ rather than trusting `SHA256SUMS` alone. Every file also has a signed build prov
 check that this repository's release workflow built it, and from which commit:
 
 ```sh
-gh attestation verify tastr-engine-0.6.2-linux-x86_64.tar.gz --repo TastrHq/tastr-engine
+gh attestation verify tastr-engine-<version>-linux-x86_64.tar.gz --repo TastrHq/tastr-engine
 ```
+
+Releases made before the repository moved to TastrHq in December 2026 (0.9.0 and earlier) were signed under the old
+name, so check those with `--repo pocketIlmatto/tastr-engine`.
 
 ### When to release
 
