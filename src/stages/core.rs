@@ -73,16 +73,19 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
     // A loop takes its exact tempo; its grid starts at 0 only when the tracked beats agree that it starts on a
     // beat (a clip that merely has a loop's length keeps its own beat phase, and its bar 1 is found as usual).
     let mut looped = false;
-    let (bpm, beat_frames) = match fits {
-        Some((exact, bars)) => {
-            let offset = beat_offset(&beat_frames, exact, sr);
+    let (bpm, beat_frames) = match (fits, bpm) {
+        (Some((exact, bars)), Some(detected)) => {
+            // Tracked beats at double time (a short clip escapes the octave fold) are read against the
+            // double-time period, or every other beat would cancel the phase out.
+            let octaves = libm::round(libm::log2(detected / exact)).max(0.0);
+            let offset = beat_offset(&beat_frames, exact * libm::exp2(octaves), sr);
             looped = offset.abs() <= LOOP_PHASE * 60.0 / exact;
             if looped {
                 card.extras.set("core.loop_bars", bars);
             }
             (Some(exact), loop_grid(exact, duration, sr, if looped { 0.0 } else { offset }))
         }
-        None => (bpm, beat_frames),
+        _ => (bpm, beat_frames),
     };
     let beat_idx: Vec<usize> =
         beat_frames.iter().map(|&f| clip(round_half_even(f), 0.0, n_frames.max(1) as f64 - 1.0) as usize).collect();
@@ -1010,6 +1013,17 @@ mod tests {
         for (k, &t) in card.core.beat_times.iter().take(8).enumerate() {
             assert!((t - (0.1 + k as f64 * period)).abs() < 0.03, "beat {k} at {t}");
         }
+    }
+
+    #[test]
+    fn a_loop_tracked_at_double_time_still_starts_on_its_first_beat() {
+        // Eight beats at 183.95 BPM from 0, snapped to 92: against 92's period alternate beats would cancel.
+        let sr = crate::SR as f64;
+        let fps = sr / HOP as f64;
+        let frames: Vec<f64> = (0..8).map(|k| k as f64 * 60.0 / 183.95 * fps).collect();
+        let octaves = libm::round(libm::log2(183.95 / 92.0));
+        assert!(beat_offset(&frames, 92.0 * libm::exp2(octaves), sr).abs() < 0.01);
+        assert!(beat_offset(&frames, 92.0, sr).abs() > 0.05, "the cancelling the fold avoids");
     }
 
     #[test]
