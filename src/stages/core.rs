@@ -24,6 +24,9 @@ const DRUMS_ONLY: f64 = 0.85;
 /// the detected tempo may be from the loop's.
 const LOOP_MAX_BARS: u32 = 32;
 const LOOP_DRIFT: f64 = 0.1;
+/// How far (in beats) the tracked beats may sit from a grid starting at 0 for the clip to count as a loop that
+/// starts on its bar 1. A pad loop's soft attacks put the tracker 0.13 beat early.
+const LOOP_PHASE: f64 = 0.15;
 const THREE_TWO_RATIO: f64 = 0.8;
 const THREE_TWO_MAX_METER: f64 = 0.0;
 /// Drum & bass read at half tempo (87 for 174) is doubled when the doubled tempo lands in DOUBLE_MIN..MAX_BPM
@@ -66,11 +69,18 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
     let n_frames = ctx.onset.len();
 
     let (bpm, beat_frames, bpm_conf, stability, pulse_clarity) = tempo_and_beats(ctx, n_frames);
-    let looped = bpm.and_then(|b| loop_tempo(b, duration, if ctx.beats_per_bar == Some(3) { 3 } else { 4 }));
-    let (bpm, beat_frames) = match looped {
+    let fits = bpm.and_then(|b| loop_tempo(b, duration, if ctx.beats_per_bar == Some(3) { 3 } else { 4 }));
+    // A loop takes its exact tempo; its grid starts at 0 only when the tracked beats agree that it starts on a
+    // beat (a clip that merely has a loop's length keeps its own beat phase, and its bar 1 is found as usual).
+    let mut looped = false;
+    let (bpm, beat_frames) = match fits {
         Some((exact, bars)) => {
-            card.extras.set("core.loop_bars", bars);
-            (Some(exact), loop_grid(exact, duration, sr))
+            let offset = beat_offset(&beat_frames, exact, sr);
+            looped = offset.abs() <= LOOP_PHASE * 60.0 / exact;
+            if looped {
+                card.extras.set("core.loop_bars", bars);
+            }
+            (Some(exact), loop_grid(exact, duration, sr, if looped { 0.0 } else { offset }))
         }
         None => (bpm, beat_frames),
     };
@@ -78,7 +88,7 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
         beat_frames.iter().map(|&f| clip(round_half_even(f), 0.0, n_frames.max(1) as f64 - 1.0) as usize).collect();
     if let Some(bpm) = bpm {
         let beat_times: Vec<f64> = beat_frames.iter().map(|f| f * HOP as f64 / sr).collect();
-        set_tempo(ctx, card, bpm, bpm_conf, &beat_times, &beat_idx, duration, looped.is_some());
+        set_tempo(ctx, card, bpm, bpm_conf, &beat_times, &beat_idx, duration, looped);
     }
     set_features(ctx, card, bpm, &beat_idx, &rms_db, duration, (stability, pulse_clarity));
     set_key(ctx, card);
@@ -117,11 +127,31 @@ fn loop_tempo(bpm: f64, duration: f64, beats_per_bar: u32) -> Option<(f64, f64)>
     Some((exact, bars))
 }
 
-/// A loop's beats: an even grid at `bpm` from the start of the clip, as frame positions.
-fn loop_grid(bpm: f64, duration: f64, sr: f64) -> Vec<f64> {
+/// Where the tracked beats (frame positions) sit against an even grid at `bpm` from 0: the circular mean of
+/// their phases, in seconds, from minus half a beat to plus half a beat.
+fn beat_offset(frames: &[f64], bpm: f64, sr: f64) -> f64 {
     let period = 60.0 / bpm;
-    let n = libm::round(duration / period) as usize;
-    (0..n).map(|k| k as f64 * period * sr / HOP as f64).collect()
+    let (mut c, mut s) = (0.0, 0.0);
+    for &f in frames {
+        let a = 2.0 * std::f64::consts::PI * (f * HOP as f64 / sr) / period;
+        c += libm::cos(a);
+        s += libm::sin(a);
+    }
+    if frames.is_empty() {
+        return 0.0;
+    }
+    libm::atan2(s, c) / (2.0 * std::f64::consts::PI) * period
+}
+
+/// An even grid at `bpm` from `offset` seconds (folded to the first beat at or after 0) to the end of the clip, as
+/// frame positions.
+fn loop_grid(bpm: f64, duration: f64, sr: f64, offset: f64) -> Vec<f64> {
+    let period = 60.0 / bpm;
+    let first = offset.rem_euclid(period);
+    let first = if period - first < 1e-9 { 0.0 } else { first };
+    // Beats before the end (one exactly at the end is the next pass of the loop).
+    let n = libm::ceil((duration - first) / period - 1e-6).max(0.0) as usize;
+    (0..n).map(|k| (first + k as f64 * period) * sr / HOP as f64).collect()
 }
 
 /// BPM, beats, meter and downbeats on the card.
@@ -959,6 +989,38 @@ mod tests {
         assert_eq!(loop_tempo(119.0, bars_at(120.0, 2.0) * 0.75, 3), Some((120.0, 2.0)));
         assert_eq!(loop_tempo(124.0, bars_at(124.0, 64.0), 4), None, "longer than LOOP_MAX_BARS");
         assert_eq!(loop_tempo(0.0, 2.0, 4), None);
+    }
+
+    #[test]
+    fn a_clip_with_a_loops_length_but_offset_beats_keeps_their_phase() {
+        // 16 bars at 128 is exactly 30 s; kicks start 0.1 s in (0.21 beat), so it isn't a loop cut on bar 1.
+        let sr = crate::SR as f64;
+        let period = 60.0 / 128.0;
+        let mut y = vec![0.0f32; (30.0 * sr) as usize];
+        for k in 0..64 {
+            let start = libm::round((0.1 + k as f64 * period) * sr) as usize;
+            for i in 0..((0.06 * sr) as usize).min(y.len().saturating_sub(start)) {
+                let t = i as f64 / sr;
+                y[start + i] += (libm::exp(-t / 0.01) * libm::sin(2.0 * std::f64::consts::PI * 70.0 * t)) as f32;
+            }
+        }
+        let card = crate::analyze(y, None, None);
+        assert_eq!(card.core.bpm, Some(128.0));
+        assert!(card.extras.get("core.loop_bars").is_none());
+        for (k, &t) in card.core.beat_times.iter().take(8).enumerate() {
+            assert!((t - (0.1 + k as f64 * period)).abs() < 0.03, "beat {k} at {t}");
+        }
+    }
+
+    #[test]
+    fn grid_offsets_fold_to_the_first_beat() {
+        let fps = crate::SR as f64 / HOP as f64;
+        let period = 0.5; // 120 BPM
+        assert!((beat_offset(&[0.1 * fps, 0.6 * fps, 1.1 * fps], 120.0, crate::SR as f64) - 0.1).abs() < 1e-9);
+        assert!((beat_offset(&[0.45 * fps, 0.95 * fps], 120.0, crate::SR as f64) + 0.05).abs() < 1e-9);
+        let g = loop_grid(120.0, 2.0, crate::SR as f64, -0.05);
+        assert_eq!(g.len(), 4);
+        assert!((g[0] / fps - (period - 0.05)).abs() < 1e-9);
     }
 
     #[test]

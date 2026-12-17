@@ -104,8 +104,9 @@ off on about half of the tracks checked (121 for a 120.0 track, 127 for 126.0). 
 2/3-tempo locks (116 for 174) are unchanged.
 
 **Loops (2026-12-17):** a clip whose length is a power-of-two number of bars (1 to 32) at a tempo within 0.1
-beat, over the whole clip, of the detected one takes that tempo exactly, with an even beat grid and bar 1 from
-its first sample. A tightly cut loop's length gives its tempo to the sample, where the detector rounds: on nine
+beat, over the whole clip, of the detected one takes that tempo exactly, on an even beat grid; when the tracked beats
+also sit within 0.15 beat of the start, bar 1 is its first sample (a clip that only has a loop's length keeps
+its own beat phase). A tightly cut loop's length gives its tempo to the sample, where the detector rounds: on nine
 synthetic loops (drums, hats, a tuned 808, chords, full loops; 1 to 8 bars) every tempo came out exact, where
 before a one-bar loop at 124 read 121.85, a two-bar break at 92 read 184 (its few beats kept it out of the
 octave fold) and bar 1 sat on beat 3 of three drum loops. The 0.1-beat test allows 2.5% on one bar but only
