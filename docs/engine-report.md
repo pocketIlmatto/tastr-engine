@@ -43,6 +43,16 @@ transpositions, so it learns how a key sounds relative to its tonic rather than 
 | GiantSteps, MIREX weighted (learned model, held out) | 0.650 | 0.682 |
 | Beatport, MIREX weighted (learned model, held out) | 0.562 | 0.606 |
 
+**Drum-only clips (2026-12-17):** audio that is at least 85% percussive energy gets no key (the card's
+extras say `core.key_skipped: "drums only"`). Whatever chroma a drum kit leaves always picked a key before, and
+often a confident one, so key confidence can't tell drums from music: on 76 drum-only recordings (60
+IDMT-SMT-Drums mixes, 16 MDB Drums stems) the median key confidence was 0.12 but the 90th percentile 0.43 and the
+top 0.88, against GiantSteps' median 0.23. Percussiveness splits them: 100 GiantSteps tracks run from 0.06 to
+0.74 (median 0.21, 2 at 0.7 or more), the drum recordings from 0.25 to 1.0 (median 0.92). At 0.85, 55 of the 76
+drum recordings lose their key and no GiantSteps track does; the gap above GiantSteps' 0.74 is margin for
+drum-heavy music GiantSteps lacks (breaks, percussion-led tracks). The drum recordings it misses are mostly
+synth kits with tuned toms and long kicks (IDMT WaveDrum02 and TechnoDrum, 0.25 to 0.72).
+
 **Still open:** keys a fifth off (67 of 599 GiantSteps tracks) did not move with any profile or decision
 tweak. The learned model also reads some root-heavy major progressions as their IV key (6 of 48 synthetic
 tracks; 30 of 48 since the major bonus, the rest minor tracks read as their relative major). Bass-line
@@ -92,6 +102,18 @@ off on about half of the tracks checked (121 for a 120.0 track, 127 for 126.0). 
 
 **Still open:** drum & bass whose snare is half-time too (beat 3 of the fast bar) still reads at 87, and
 2/3-tempo locks (116 for 174) are unchanged.
+
+**Loops (2026-12-17):** a clip whose length is a power-of-two number of bars (1 to 32) at a tempo within 0.1
+beat, over the whole clip, of the detected one, and whose tracked beats all sit within 0.1 beat of an even grid
+(so live playing or a tempo change keeps its own beats), takes that tempo exactly, on an even beat grid; when the tracked beats
+also sit within 0.15 beat of the start, bar 1 is its first sample (a clip that only has a loop's length keeps
+its own beat phase). A tightly cut loop's length gives its tempo to the sample, where the detector rounds: on nine
+synthetic loops (drums, hats, a tuned 808, chords, full loops; 1 to 8 bars) every tempo came out exact, where
+before a one-bar loop at 124 read 121.85, a two-bar break at 92 read 184 (its few beats kept it out of the
+octave fold) and bar 1 sat on beat 3 of three drum loops. The 0.1-beat test allows 2.5% on one bar but only
+0.16% on 16, so a longer clip that happens to be close to whole bars (a 30 s preview, a moment) moves by less
+than the detector's own error and no benchmark's 4% window changes. Drum and bass read at half tempo stays at
+half tempo (87 for 174): the length can't tell the octave.
 
 ## Confidence
 

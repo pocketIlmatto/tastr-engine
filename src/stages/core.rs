@@ -15,6 +15,20 @@ use crate::rhythm;
 const MIN_BPM: f64 = 70.0;
 const MAX_BPM: f64 = 180.0;
 const MIN_BEATS: usize = 8;
+/// At this share of percussive energy or more the audio is drums alone and gets no key: whatever chroma a drum
+/// kit leaves picks a key, often confidently (a drum break 0.88), so confidence can't tell. Set from 100
+/// GiantSteps tracks (most percussive 0.736) and 76 drum-only recordings (IDMT-SMT-Drums, MDB Drums: median
+/// 0.92, 55 of 76 at 0.85 or more); docs/engine-report.md, "Drum-only clips".
+const DRUMS_ONLY: f64 = 0.85;
+/// `loop_tempo`: the longest loop it snaps, in bars (a power of two), and how far (in beats over the whole clip)
+/// the detected tempo may be from the loop's.
+const LOOP_MAX_BARS: u32 = 32;
+const LOOP_DRIFT: f64 = 0.1;
+/// How far (in beats) the tracked beats may sit from a grid starting at 0 for the clip to count as a loop that
+/// starts on its bar 1. A pad loop's soft attacks put the tracker 0.13 beat early.
+const LOOP_PHASE: f64 = 0.15;
+/// How far (in beats) any tracked beat may stray from the even grid for a loop's grid to replace them.
+const LOOP_STEADY: f64 = 0.1;
 const THREE_TWO_RATIO: f64 = 0.8;
 const THREE_TWO_MAX_METER: f64 = 0.0;
 /// Drum & bass read at half tempo (87 for 174) is doubled when the doubled tempo lands in DOUBLE_MIN..MAX_BPM
@@ -57,11 +71,35 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
     let n_frames = ctx.onset.len();
 
     let (bpm, beat_frames, bpm_conf, stability, pulse_clarity) = tempo_and_beats(ctx, n_frames);
+    let fits = bpm.and_then(|b| loop_tempo(b, duration, if ctx.beats_per_bar == Some(3) { 3 } else { 4 }));
+    // A loop takes its exact tempo; its grid starts at 0 only when the tracked beats agree that it starts on a
+    // beat (a clip that merely has a loop's length keeps its own beat phase, and its bar 1 is found as usual).
+    let mut looped = false;
+    // Tracked beats at double time (a short clip escapes the octave fold) are read against the double-time
+    // period, or every other beat would cancel the phase out. A clip whose tracked beats stray from that even
+    // grid (live playing, a tempo change) keeps them and its detected tempo: matching length says nothing about
+    // the timing inside.
+    let fits = fits.zip(bpm).and_then(|((exact, bars), detected)| {
+        let octaves = libm::round(libm::log2(detected / exact)).max(0.0);
+        let fine = exact * libm::exp2(octaves);
+        let offset = beat_offset(&beat_frames, fine, sr);
+        (grid_error(&beat_frames, fine, sr, offset) <= LOOP_STEADY).then_some((exact, bars, offset))
+    });
+    let (bpm, beat_frames) = match fits {
+        Some((exact, bars, offset)) => {
+            looped = offset.abs() <= LOOP_PHASE * 60.0 / exact;
+            if looped {
+                card.extras.set("core.loop_bars", bars);
+            }
+            (Some(exact), loop_grid(exact, duration, sr, if looped { 0.0 } else { offset }))
+        }
+        None => (bpm, beat_frames),
+    };
     let beat_idx: Vec<usize> =
         beat_frames.iter().map(|&f| clip(round_half_even(f), 0.0, n_frames.max(1) as f64 - 1.0) as usize).collect();
     if let Some(bpm) = bpm {
         let beat_times: Vec<f64> = beat_frames.iter().map(|f| f * HOP as f64 / sr).collect();
-        set_tempo(ctx, card, bpm, bpm_conf, &beat_times, &beat_idx, duration);
+        set_tempo(ctx, card, bpm, bpm_conf, &beat_times, &beat_idx, duration, looped);
     }
     set_features(ctx, card, bpm, &beat_idx, &rms_db, duration, (stability, pulse_clarity));
     set_key(ctx, card);
@@ -72,8 +110,87 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
     Ok(())
 }
 
+/// The exact tempo of a loop: when the clip is a power-of-two number of bars (1 to LOOP_MAX_BARS) long at a
+/// tempo within LOOP_DRIFT beats over the whole clip of the detected one, (that tempo, the bars at it), folded
+/// into MIN_BPM..MAX_BPM by octaves. A tightly cut loop's length gives its tempo to the sample, where the detector
+/// rounds (a one-bar loop at 124 read 121.85). The test is in beats over the whole clip, so it allows 2.5% on one
+/// bar but only 0.16% on 16 bars: a longer clip that merely happens to be near a whole number of bars moves by
+/// less than the detector's own error.
+fn loop_tempo(bpm: f64, duration: f64, beats_per_bar: u32) -> Option<(f64, f64)> {
+    if !(bpm > 0.0 && duration > 0.0) {
+        return None;
+    }
+    let detected = duration * bpm / 60.0; // beats in the clip at the detected tempo
+    let bars = (0..=LOOP_MAX_BARS.trailing_zeros()).map(|p| 1u32 << p).find(|&bars| {
+        let beats = (bars * beats_per_bar) as f64;
+        (detected - beats).abs() <= LOOP_DRIFT
+    })?;
+    let mut exact = 60.0 * (bars * beats_per_bar) as f64 / duration;
+    let mut bars = bars as f64;
+    while exact >= MAX_BPM {
+        exact /= 2.0;
+        bars /= 2.0;
+    }
+    while exact < MIN_BPM {
+        exact *= 2.0;
+        bars *= 2.0;
+    }
+    Some((exact, bars))
+}
+
+/// Where the tracked beats (frame positions) sit against an even grid at `bpm` from 0: the circular mean of
+/// their phases, in seconds, from minus half a beat to plus half a beat.
+fn beat_offset(frames: &[f64], bpm: f64, sr: f64) -> f64 {
+    let period = 60.0 / bpm;
+    let (mut c, mut s) = (0.0, 0.0);
+    for &f in frames {
+        let a = 2.0 * std::f64::consts::PI * (f * HOP as f64 / sr) / period;
+        c += libm::cos(a);
+        s += libm::sin(a);
+    }
+    if frames.is_empty() {
+        return 0.0;
+    }
+    libm::atan2(s, c) / (2.0 * std::f64::consts::PI) * period
+}
+
+/// How far, in beats at `bpm`, the farthest tracked beat (frame positions) sits from the even grid at `bpm`
+/// through `offset` seconds.
+fn grid_error(frames: &[f64], bpm: f64, sr: f64, offset: f64) -> f64 {
+    let period = 60.0 / bpm;
+    frames
+        .iter()
+        .map(|&f| {
+            let beats = (f * HOP as f64 / sr - offset) / period;
+            (beats - libm::round(beats)).abs()
+        })
+        .fold(0.0, f64::max)
+}
+
+/// An even grid at `bpm` from `offset` seconds (folded to the first beat at or after 0) to the end of the clip, as
+/// frame positions.
+fn loop_grid(bpm: f64, duration: f64, sr: f64, offset: f64) -> Vec<f64> {
+    let period = 60.0 / bpm;
+    let first = offset.rem_euclid(period);
+    let first = if period - first < 1e-9 { 0.0 } else { first };
+    // Beats before the end (one exactly at the end is the next pass of the loop).
+    let n = libm::ceil((duration - first) / period - 1e-6).max(0.0) as usize;
+    (0..n).map(|k| (first + k as f64 * period) * sr / HOP as f64).collect()
+}
+
 /// BPM, beats, meter and downbeats on the card.
-fn set_tempo(ctx: &Ctx, card: &mut Card, bpm: f64, conf: f64, beat_times: &[f64], beat_idx: &[usize], duration: f64) {
+/// A loop (`looped`) starts on its first downbeat.
+#[allow(clippy::too_many_arguments)]
+fn set_tempo(
+    ctx: &Ctx,
+    card: &mut Card,
+    bpm: f64,
+    conf: f64,
+    beat_times: &[f64],
+    beat_idx: &[usize],
+    duration: f64,
+    looped: bool,
+) {
     let core = &mut card.core;
     core.bpm = Some(round_dec(bpm, 2));
     core.bpm_confidence = Some(round_dec(conf, 3));
@@ -94,7 +211,11 @@ fn set_tempo(ctx: &Ctx, card: &mut Card, bpm: f64, conf: f64, beat_times: &[f64]
     let core = &mut card.core;
     core.beats_per_bar = bpb;
     core.meter_set = set;
-    let phase = downbeat_phase(beat_idx, &ctx.log_mel, &ctx.log_mel_freqs, bpb as usize, cues.as_ref());
+    let phase = if looped {
+        0
+    } else {
+        downbeat_phase(beat_idx, &ctx.log_mel, &ctx.log_mel_freqs, bpb as usize, cues.as_ref())
+    };
     core.downbeat_times = beat_times
         .iter()
         .skip(phase)
@@ -172,10 +293,14 @@ fn set_features(
     }
 }
 
-/// The key and its alternatives, when the track has any pitch content.
+/// The key and its alternatives, when the track has any pitch content and isn't drums alone.
 fn set_key(ctx: &Ctx, card: &mut Card) {
     let profile = music::key_profile(&ctx.chroma);
     if !profile.iter().any(|&v| v > 0.0) {
+        return;
+    }
+    if card.feature("percussiveness").is_some_and(|p| p >= DRUMS_ONLY) {
+        card.extras.set("core.key_skipped", "drums only");
         return;
     }
     let est = music::estimate_key(&profile);
@@ -869,6 +994,121 @@ pub fn bar_energy_series(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loop_tempo_snaps_whole_bars_and_leaves_the_rest() {
+        let bars_at = |bpm: f64, bars: f64| bars * 4.0 * 60.0 / bpm;
+        // A one-bar loop at 124 read 121.85: 0.07 beats out over the clip, so it snaps.
+        assert_eq!(loop_tempo(121.85, bars_at(124.0, 1.0), 4), Some((124.0, 1.0)));
+        // Read at double time: snapped, then folded back into range, with the bars at the folded tempo.
+        let (bpm, bars) = loop_tempo(183.95, bars_at(92.0, 2.0), 4).unwrap();
+        assert!((bpm - 92.0).abs() < 1e-9 && bars == 2.0, "{bpm} {bars}");
+        // Three bars isn't a loop length; nor is a clip whose length is off by more than LOOP_DRIFT beats.
+        assert_eq!(loop_tempo(124.0, bars_at(124.0, 3.0), 4), None);
+        assert_eq!(loop_tempo(124.0, bars_at(124.0, 16.0) + 0.15 * 60.0 / 124.0, 4), None);
+        // The longer the clip, the less it may move: 16 bars allow 0.16%, so 0.5% off stays as detected.
+        assert_eq!(loop_tempo(124.0 * 1.005, bars_at(124.0, 16.0), 4), None);
+        assert!(loop_tempo(124.0 * 1.001, bars_at(124.0, 16.0), 4).is_some());
+        // A 3/4 meter the caller set counts three beats a bar.
+        assert_eq!(loop_tempo(119.0, bars_at(120.0, 2.0) * 0.75, 3), Some((120.0, 2.0)));
+        assert_eq!(loop_tempo(124.0, bars_at(124.0, 64.0), 4), None, "longer than LOOP_MAX_BARS");
+        assert_eq!(loop_tempo(0.0, 2.0, 4), None);
+    }
+
+    #[test]
+    fn a_clip_with_a_loops_length_but_offset_beats_keeps_their_phase() {
+        // 16 bars at 128 is exactly 30 s; kicks start 0.1 s in (0.21 beat), so it isn't a loop cut on bar 1.
+        let sr = crate::SR as f64;
+        let period = 60.0 / 128.0;
+        let mut y = vec![0.0f32; (30.0 * sr) as usize];
+        for k in 0..64 {
+            let start = libm::round((0.1 + k as f64 * period) * sr) as usize;
+            for i in 0..((0.06 * sr) as usize).min(y.len().saturating_sub(start)) {
+                let t = i as f64 / sr;
+                y[start + i] += (libm::exp(-t / 0.01) * libm::sin(2.0 * std::f64::consts::PI * 70.0 * t)) as f32;
+            }
+        }
+        let card = crate::analyze(y, None, None);
+        assert_eq!(card.core.bpm, Some(128.0));
+        assert!(card.extras.get("core.loop_bars").is_none());
+        for (k, &t) in card.core.beat_times.iter().take(8).enumerate() {
+            assert!((t - (0.1 + k as f64 * period)).abs() < 0.03, "beat {k} at {t}");
+        }
+    }
+
+    #[test]
+    fn a_loop_tracked_at_double_time_still_starts_on_its_first_beat() {
+        // Eight beats at 183.95 BPM from 0, snapped to 92: against 92's period alternate beats would cancel.
+        let sr = crate::SR as f64;
+        let fps = sr / HOP as f64;
+        let frames: Vec<f64> = (0..8).map(|k| k as f64 * 60.0 / 183.95 * fps).collect();
+        let octaves = libm::round(libm::log2(183.95 / 92.0));
+        assert!(beat_offset(&frames, 92.0 * libm::exp2(octaves), sr).abs() < 0.01);
+        assert!(beat_offset(&frames, 92.0, sr).abs() > 0.05, "the cancelling the fold avoids");
+    }
+
+    #[test]
+    fn a_clip_with_a_loops_length_but_drifting_beats_keeps_them() {
+        // Two bars' length at 120 (4 s), but the hits speed up: 0, 0.55, 1.05, 1.5, 1.9, 2.3, 2.7, 3.1 s.
+        let sr = crate::SR as f64;
+        let hits = [0.0, 0.55, 1.05, 1.5, 1.9, 2.3, 2.7, 3.1];
+        let frames: Vec<f64> = hits.iter().map(|t| t * sr / HOP as f64).collect();
+        let offset = beat_offset(&frames, 120.0, sr);
+        assert!(grid_error(&frames, 120.0, sr, offset) > LOOP_STEADY);
+        let even: Vec<f64> = (0..8).map(|k| k as f64 * 0.5 * sr / HOP as f64).collect();
+        assert!(grid_error(&even, 120.0, sr, beat_offset(&even, 120.0, sr)) < 1e-6);
+    }
+
+    #[test]
+    fn grid_offsets_fold_to_the_first_beat() {
+        let fps = crate::SR as f64 / HOP as f64;
+        let period = 0.5; // 120 BPM
+        assert!((beat_offset(&[0.1 * fps, 0.6 * fps, 1.1 * fps], 120.0, crate::SR as f64) - 0.1).abs() < 1e-9);
+        assert!((beat_offset(&[0.45 * fps, 0.95 * fps], 120.0, crate::SR as f64) + 0.05).abs() < 1e-9);
+        let g = loop_grid(120.0, 2.0, crate::SR as f64, -0.05);
+        assert_eq!(g.len(), 4);
+        assert!((g[0] / fps - (period - 0.05)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn drums_alone_get_no_key() {
+        // Hi-hat-like noise bursts on eighths for 8 s: all percussive, so no key, and the card says why.
+        let sr = crate::SR as f64;
+        let mut y = vec![0.0f32; (8.0 * sr) as usize];
+        let mut seed = 12345u32;
+        let step = (60.0 / 128.0 / 2.0 * sr) as usize;
+        for start in (0..y.len() - 2000).step_by(step) {
+            for (i, v) in y[start..start + 2000].iter_mut().enumerate() {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let noise = (seed >> 16) as f32 / 32768.0 - 1.0;
+                *v = noise * libm::expf(-(i as f32) / 300.0) * 0.5;
+            }
+        }
+        let card = crate::analyze(y, None, None);
+        assert!(card.feature("percussiveness").unwrap() >= DRUMS_ONLY);
+        assert!(card.core.key.is_none());
+        assert!(matches!(card.extras.get("core.key_skipped"), Some(Json::Str(s)) if s == "drums only"));
+    }
+
+    #[test]
+    fn a_tight_one_bar_loop_gets_its_exact_tempo_and_starts_on_the_downbeat() {
+        let sr = crate::SR as f64;
+        let period = 60.0 / 124.0;
+        let mut y = vec![0.0f32; libm::round(4.0 * period * sr) as usize];
+        for k in 0..4 {
+            let start = libm::round(k as f64 * period * sr) as usize;
+            for i in 0..(0.06 * sr) as usize {
+                let t = i as f64 / sr;
+                let gain = if k == 0 { 1.0 } else { 0.6 };
+                y[start + i] += (gain * libm::exp(-t / 0.01) * libm::sin(2.0 * std::f64::consts::PI * 70.0 * t)) as f32;
+            }
+        }
+        let card = crate::analyze(y, None, None);
+        assert_eq!(card.core.bpm, Some(124.0));
+        assert_eq!(card.core.beat_times, vec![0.0, 0.484, 0.968, 1.452]);
+        assert_eq!(card.core.downbeat_times, vec![0.0]);
+        assert!(matches!(card.extras.get("core.loop_bars"), Some(Json::Num(b)) if *b == 1.0));
+    }
 
     #[test]
     fn refine_period_finds_the_pulse_a_slipped_count_misses() {
