@@ -18,7 +18,7 @@ tastr-engine = "0.9"
 ```
 
 Each release is also a tag `v<version>` in this repository, so a git dependency pinned to one works too:
-`tastr-engine = { git = "https://github.com/pocketIlmatto/tastr-engine", tag = "v0.9.0" }`. Needs Rust 1.88 or
+`tastr-engine = { git = "https://github.com/TastrHq/tastr-engine", tag = "v0.9.0" }`. Needs Rust 1.88 or
 newer.
 
 ```rust
@@ -56,9 +56,10 @@ the engine measures, and how well, is in the
 ## From the command line
 
 Download the program for macOS (Apple silicon) or Linux (x86-64, ARM) from the repository's
-[releases](https://github.com/pocketIlmatto/tastr-engine/releases) (tags `v*`), check it against `SHA256SUMS`
-(or with `gh attestation verify <file> --repo pocketIlmatto/tastr-engine`, which checks it was built here), unpack it
-and run:
+[releases](https://github.com/TastrHq/tastr-engine/releases) (tags `v*`), check it against `SHA256SUMS`
+(or with `gh attestation verify <file> --repo TastrHq/tastr-engine`, which checks it was built here;
+releases made before the repository moved to TastrHq in December 2026 verify with
+`--repo pocketIlmatto/tastr-engine`), unpack it and run:
 
 ```sh
 ./tastr-engine dj song.mp3 > song.json

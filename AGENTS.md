@@ -8,7 +8,7 @@ The Rust analysis engine that the Tastr app uses, published as the crate `tastr-
 separate repository and pins one commit of this one. Only engine code, its docs and its workflows belong here.
 
 - Never copy code, data, history or notes from the app's repository or from any older Tastr repository into this
-  one. Before pushing, check that `origin` is `pocketIlmatto/tastr-engine` and that the branch started from this
+  one. Before pushing, check that `origin` is `TastrHq/tastr-engine` and that the branch started from this
   repository's `main`.
 - Don't mention private trackers, ticket numbers or the app's internals in commits, pull requests, comments or
   docs. Describe the work instead.

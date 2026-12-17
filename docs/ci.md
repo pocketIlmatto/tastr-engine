@@ -85,7 +85,7 @@ rather than trusting `SHA256SUMS` alone. Every file also has a signed build prov
 check that this repository's release workflow built it, and from which commit:
 
 ```sh
-gh attestation verify tastr-engine-0.6.2-linux-x86_64.tar.gz --repo pocketIlmatto/tastr-engine
+gh attestation verify tastr-engine-0.6.2-linux-x86_64.tar.gz --repo TastrHq/tastr-engine
 ```
 
 ### When to release
@@ -134,7 +134,7 @@ workflow artifact for a week, with no release.
 
 ### Settings the owner keeps
 
-- crates.io, crate **Settings > Trusted Publishing**: a GitHub publisher with owner `pocketIlmatto`, repository
+- crates.io, crate **Settings > Trusted Publishing**: a GitHub publisher with owner `TastrHq`, repository
   `tastr-engine`, workflow `release.yml`, environment `release`; and **Require trusted publishing for all new
   versions** turned on, so an API token can't publish.
 - GitHub **Settings > Environments > release**: **Required reviewers** the owner, and **Deployment branches and
