@@ -4,7 +4,7 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
-## Unreleased
+## 0.10.0
 
 - Opus in WebM and Matroska now ends where the source does: the decoder trims the end padding that the last
   block's `DiscardPadding` marks (symphonia reads that element but doesn't pass it on). Such files used to keep up
